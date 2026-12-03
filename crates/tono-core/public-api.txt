@@ -2355,6 +2355,7 @@ pub fn tono_core::runtime::Engine::param(&self, tono_core::runtime::PatchId, &st
 pub fn tono_core::runtime::Engine::play(&mut self, tono_core::runtime::PatchId) -> tono_core::runtime::InstanceHandle
 pub fn tono_core::runtime::Engine::play_looping(&mut self, tono_core::runtime::PatchId) -> tono_core::runtime::InstanceHandle
 pub fn tono_core::runtime::Engine::prepare(&self, tono_core::runtime::PatchId) -> core::option::Option<tono_core::runtime::PreparedVoice>
+pub fn tono_core::runtime::Engine::prepare_with_params(&self, tono_core::runtime::PatchId, &alloc::collections::btree::map::BTreeMap<alloc::string::String, f32>) -> core::option::Option<tono_core::runtime::PreparedVoice>
 pub fn tono_core::runtime::Engine::sample_rate(&self) -> u32
 pub fn tono_core::runtime::Engine::set_gain(&mut self, tono_core::runtime::InstanceHandle, f32, tono_core::runtime::Tween)
 pub fn tono_core::runtime::Engine::set_layer_gain(&mut self, tono_core::runtime::InstanceHandle, tono_core::runtime::LayerId, f32, tono_core::runtime::Tween)
@@ -3539,6 +3540,7 @@ pub fn tono_core::runtime::Engine::param(&self, tono_core::runtime::PatchId, &st
 pub fn tono_core::runtime::Engine::play(&mut self, tono_core::runtime::PatchId) -> tono_core::runtime::InstanceHandle
 pub fn tono_core::runtime::Engine::play_looping(&mut self, tono_core::runtime::PatchId) -> tono_core::runtime::InstanceHandle
 pub fn tono_core::runtime::Engine::prepare(&self, tono_core::runtime::PatchId) -> core::option::Option<tono_core::runtime::PreparedVoice>
+pub fn tono_core::runtime::Engine::prepare_with_params(&self, tono_core::runtime::PatchId, &alloc::collections::btree::map::BTreeMap<alloc::string::String, f32>) -> core::option::Option<tono_core::runtime::PreparedVoice>
 pub fn tono_core::runtime::Engine::sample_rate(&self) -> u32
 pub fn tono_core::runtime::Engine::set_gain(&mut self, tono_core::runtime::InstanceHandle, f32, tono_core::runtime::Tween)
 pub fn tono_core::runtime::Engine::set_layer_gain(&mut self, tono_core::runtime::InstanceHandle, tono_core::runtime::LayerId, f32, tono_core::runtime::Tween)

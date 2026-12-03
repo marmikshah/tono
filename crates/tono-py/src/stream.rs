@@ -29,7 +29,7 @@ use tono_core::instrument::{Instrument as CoreInstrument, Note};
 use tono_core::patch::Patch as CorePatch;
 use tono_core::presets;
 use tono_core::runtime::{
-    Engine as CoreEngine, Mixer, PatchId, Pump, Renderer, SourceId, Tween, spsc,
+    Engine as CoreEngine, Mixer, PatchId, Pump, Renderer, SourceId, Spawn, spsc,
 };
 
 /// Ring depth (frames). ~85 ms at 48 kHz — ample underrun headroom.
@@ -403,18 +403,17 @@ impl PatchVoice {
     /// this trigger (unknown names are ignored); omitted parameters keep their
     /// defaults.
     #[pyo3(signature = (**params))]
-    fn trigger(&self, params: Option<BTreeMap<String, f32>>) -> PyResult<()> {
-        let mut guard = lock(&self.shared);
-        let Some(engine) = guard.get_mut::<CoreEngine>(self.sfx) else {
+    fn trigger(&self, py: Python<'_>, params: Option<BTreeMap<String, f32>>) -> PyResult<()> {
+        let values = params.unwrap_or_default();
+        let voice = lock(&self.shared)
+            .get_mut::<CoreEngine>(self.sfx)
+            .and_then(|engine| engine.prepare_with_params(self.patch, &values));
+        let Some(mut voice) = voice else {
             return Ok(());
         };
-        let handle = engine.play(self.patch);
-        if let Some(values) = params {
-            for (name, value) in values {
-                if let Some(param) = engine.param(self.patch, &name) {
-                    engine.set_param(handle, param, value, Tween::IMMEDIATE);
-                }
-            }
+        py.detach(|| voice.render());
+        if let Some(engine) = lock(&self.shared).get_mut::<CoreEngine>(self.sfx) {
+            engine.spawn_prepared(voice, Spawn::default());
         }
         Ok(())
     }
