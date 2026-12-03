@@ -12,11 +12,14 @@
 //! buffer — no render, no allocation on the render path.
 //!
 
+mod playback;
+
+use playback::{Playback, PositionChange, SongSource};
 use std::sync::Arc;
 
 use super::oneshot::OneShot;
 use super::ramp::{Ramp, Tween};
-use super::timeline::{Stamped, Timeline};
+use super::timeline::Timeline;
 use super::{AudioSource, SCRATCH_FRAMES, StreamSource, Transport, TransportState};
 use crate::dsl::SoundDoc;
 use crate::program::Program;
@@ -112,8 +115,7 @@ pub enum PerformanceError {
     QueueFull,
     /// The `At` named a marker or section the program doesn't have.
     UnknownPosition(String),
-    /// The swap target failed to load (hash or version — the last valid
-    /// program keeps running).
+    /// The replacement failed verification or uses a different sample rate.
     BadProgram(String),
 }
 
@@ -141,7 +143,7 @@ pub struct PerformanceMetrics {
     pub frames_rendered: u64,
     /// Commands executed at their exact frames.
     pub commands_executed: u64,
-    /// Commands rejected by a full queue.
+    /// Commands rejected by a full queue or an invalid swap during replay.
     pub commands_dropped: u64,
     /// Deepest the queue has been.
     pub queue_depth_max: usize,
@@ -151,102 +153,21 @@ pub struct PerformanceMetrics {
     pub stingers_fired: u64,
 }
 
-/// The song's playback source: native streaming when the program is
-/// streamable (byte-identical to the bounce), the pre-rendered bounce
-/// otherwise. Seeks are deterministic: the stream rebuilds and fast-forwards
-/// (O(distance)); the buffer just moves its cursor.
-enum SongSource {
-    Stream {
-        doc: Box<SoundDoc>,
-        source: Box<StreamSource>,
-        inter: Vec<f32>,
-    },
-    Buffer {
-        left: Vec<f32>,
-        right: Vec<f32>,
-        pos: usize,
-    },
-}
-
-impl SongSource {
-    /// Build the source for a program: native streaming when possible, the
-    /// pre-rendered bounce otherwise.
-    fn build(program: &Program) -> SongSource {
-        if let Some(source) = StreamSource::from_doc(&program.doc) {
-            SongSource::Stream {
-                doc: Box::new(program.doc.clone()),
-                source: Box::new(source),
-                inter: vec![0.0; SCRATCH_FRAMES * 2],
-            }
-        } else {
-            let (left, right) = program.render_stereo();
-            SongSource::Buffer {
-                left,
-                right,
-                pos: 0,
-            }
-        }
-    }
-
-    fn fill(&mut self, left: &mut [f32], right: &mut [f32]) {
-        match self {
-            SongSource::Stream { source, inter, .. } => {
-                let n = left.len();
-                if inter.len() < n * 2 {
-                    inter.resize(n * 2, 0.0);
-                }
-                source.fill(&mut inter[..n * 2]);
-                for i in 0..n {
-                    left[i] = inter[i * 2];
-                    right[i] = inter[i * 2 + 1];
-                }
-            }
-            SongSource::Buffer {
-                left: l,
-                right: r,
-                pos,
-            } => {
-                let n = left.len();
-                let avail = l.len().saturating_sub(*pos);
-                let take = avail.min(n);
-                left[..take].copy_from_slice(&l[*pos..*pos + take]);
-                right[..take].copy_from_slice(&r[*pos..*pos + take]);
-                for i in take..n {
-                    left[i] = 0.0;
-                    right[i] = 0.0;
-                }
-                *pos += take;
-            }
-        }
-    }
-
-    fn seek(&mut self, frame: usize) {
-        match self {
-            SongSource::Stream { doc, source, .. } => {
-                **source = StreamSource::from_doc(doc).expect("was streamable");
-                let mut remaining = frame;
-                let mut block = [0.0f32; 2048];
-                while remaining > 0 {
-                    let take = remaining.min(1024);
-                    source.fill(&mut block[..take * 2]);
-                    remaining -= take;
-                }
-            }
-            SongSource::Buffer { pos, .. } => *pos = frame,
-        }
-    }
+/// Only a prepared replacement can enter the render queue.
+enum QueuedAction {
+    Play,
+    Pause,
+    Position(PositionChange),
+    ClearLoop,
+    Gain(f32),
+    Swap(Box<Playback>),
+    Stinger(OneShot),
 }
 
 /// A running program — see the module docs.
 pub struct Performance {
-    program: Arc<Program>,
-    song: SongSource,
-    transport: Transport,
-    queue: Timeline<Command>,
-    /// Program sources pre-built at schedule time, keyed by the command's
-    /// seq — the build (a full probe render or bounce) never happens on the
-    /// audio path (same discipline as stinger pre-rendering).
-    swap_sources: std::collections::HashMap<u64, SongSource>,
+    active: Playback,
+    queue: Timeline<QueuedAction>,
     clock: u64,
     /// The master gain, ridden per frame so a gain change never clicks.
     gain: Ramp,
@@ -269,14 +190,9 @@ impl Performance {
     /// is the program's.
     pub fn new(program: Arc<Program>) -> Self {
         let sr = program.doc.sample_rate;
-        let transport = Transport::for_program(&program);
-        let song = SongSource::build(&program);
         Performance {
-            program,
-            song,
-            transport,
+            active: Playback::new(program),
             queue: Timeline::with_capacity(COMMAND_QUEUE_CAP.min(64)),
-            swap_sources: std::collections::HashMap::new(),
             clock: 0,
             gain: Ramp::new(1.0),
             fade: None,
@@ -294,12 +210,12 @@ impl Performance {
 
     /// The running program.
     pub fn program(&self) -> &Arc<Program> {
-        &self.program
+        &self.active.program
     }
 
     /// The transport (position, loops — seek helpers are also commands).
     pub fn transport(&self) -> &Transport {
-        &self.transport
+        &self.active.transport
     }
 
     /// The current master gain (the value a ride is heading for).
@@ -327,29 +243,35 @@ impl Performance {
         Ok(match at {
             At::Immediate => self.clock,
             At::Frame(f) => *f,
-            At::Beat(b) => self.deadline_for_transport_frame(self.transport.frame_at_beat(*b)),
-            At::Bar(b) => self.deadline_for_transport_frame(self.transport.frame_at_bar(*b)),
-            At::NextBeat => self.deadline_for_transport_frame(self.transport.next_beat()),
-            At::NextBar => self.deadline_for_transport_frame(self.transport.next_bar(1)),
+            At::Beat(b) => {
+                self.deadline_for_transport_frame(self.active.transport.frame_at_beat(*b))
+            }
+            At::Bar(b) => self.deadline_for_transport_frame(self.active.transport.frame_at_bar(*b)),
+            At::NextBeat => self.deadline_for_transport_frame(self.active.transport.next_beat()),
+            At::NextBar => self.deadline_for_transport_frame(self.active.transport.next_bar(1)),
             At::Marker(name) => {
                 let marker = self
+                    .active
                     .program
                     .meta
                     .markers
                     .iter()
                     .find(|m| &m.name == name)
                     .ok_or_else(|| PerformanceError::UnknownPosition(name.clone()))?;
-                self.deadline_for_transport_frame(self.transport.frame_at_beat(marker.at.to_f64()))
+                self.deadline_for_transport_frame(
+                    self.active.transport.frame_at_beat(marker.at.to_f64()),
+                )
             }
             At::Section(name) => {
                 let section = self
+                    .active
                     .program
                     .meta
                     .sections
                     .iter()
                     .find(|s| &s.name == name)
                     .ok_or_else(|| PerformanceError::UnknownPosition(name.clone()))?;
-                self.deadline_for_transport_frame(self.transport.frame_at_bar(section.bar))
+                self.deadline_for_transport_frame(self.active.transport.frame_at_bar(section.bar))
             }
         })
     }
@@ -358,10 +280,10 @@ impl Performance {
     /// pauses, loops, and swaps let those clocks diverge, so musical positions
     /// are distances from the current playhead rather than raw song frames.
     fn deadline_for_transport_frame(&self, target: u64) -> u64 {
-        let position = self.transport.position_frames();
+        let position = self.active.transport.position_frames();
         let distance = if target >= position {
             target - position
-        } else if let Some((start, end)) = self.transport.loop_range()
+        } else if let Some((start, end)) = self.active.transport.loop_range()
             && (start..end).contains(&target)
             && position < end
         {
@@ -380,19 +302,85 @@ impl Performance {
         Err(PerformanceError::QueueFull)
     }
 
-    fn enqueue(&mut self, command: Command, frame: u64) -> u64 {
-        debug_assert!(self.queue.len() < COMMAND_QUEUE_CAP);
-        // Swap sources build HERE, at schedule time (a full probe render or
-        // bounce — O(duration)), never inside `fill` (see execute).
-        let swap = match &command {
-            Command::Swap(program) => Some(SongSource::build(program)),
-            _ => None,
-        };
-        let captured = self.capture.is_some().then(|| command.clone());
-        let seq = self.queue.push(frame, command);
-        if let Some(source) = swap {
-            self.swap_sources.insert(seq, source);
+    /// Find the program in effect when a new command fires. At equal frames
+    /// every already queued command precedes the new one.
+    fn playback_at(&mut self, frame: u64) -> &mut Playback {
+        self.queue
+            .iter_mut()
+            .rev()
+            .find_map(|entry| match &mut entry.action {
+                QueuedAction::Swap(next) if entry.at <= frame => Some(next.as_mut()),
+                _ => None,
+            })
+            .unwrap_or(&mut self.active)
+    }
+
+    fn prepare_swap(
+        &self,
+        program: Arc<Program>,
+        frame: u64,
+    ) -> Result<QueuedAction, PerformanceError> {
+        program
+            .verify()
+            .map_err(|e| PerformanceError::BadProgram(e.to_string()))?;
+        if program.doc.sample_rate != self.sample_rate {
+            return Err(PerformanceError::BadProgram(format!(
+                "sample rate mismatch — performance is {} Hz, program is {} Hz",
+                self.sample_rate, program.doc.sample_rate
+            )));
         }
+        let mut next = Playback::new(program);
+        // Inserting an earlier swap changes which program later seeks and loops
+        // will act on, up to the next swap. Their musical positions stay intact.
+        for entry in self.queue.iter().filter(|entry| entry.at > frame) {
+            match &entry.action {
+                QueuedAction::Swap(_) => break,
+                QueuedAction::Position(change) => next.prepare(change),
+                _ => {}
+            }
+        }
+        Ok(QueuedAction::Swap(Box::new(next)))
+    }
+
+    fn enqueue(
+        &mut self,
+        command: Command,
+        frame: u64,
+        record: bool,
+    ) -> Result<u64, PerformanceError> {
+        self.require_queue_room()?;
+        let captured = (record && self.capture.is_some()).then(|| command.clone());
+        let action = match command {
+            Command::Play => QueuedAction::Play,
+            Command::Pause => QueuedAction::Pause,
+            Command::Stop => QueuedAction::Position(PositionChange::Stop),
+            Command::SeekBeat(beat) => QueuedAction::Position(PositionChange::Beat(beat)),
+            Command::SeekBar(bar) => QueuedAction::Position(PositionChange::Bar(bar)),
+            Command::SeekSection(name) => QueuedAction::Position(PositionChange::Section(name)),
+            Command::SetLoopBars(start, end) => {
+                QueuedAction::Position(PositionChange::Loop(start, end))
+            }
+            Command::ClearLoop => QueuedAction::ClearLoop,
+            Command::SetGain(gain) => QueuedAction::Gain(gain),
+            Command::Swap(program) => self.prepare_swap(program, frame)?,
+            Command::Stinger { samples, gain } => {
+                let pending = self
+                    .queue
+                    .iter()
+                    .filter(|c| matches!(c.action, QueuedAction::Stinger(_)))
+                    .count();
+                self.stingers.reserve(pending + 1);
+                QueuedAction::Stinger(OneShot::new(
+                    samples,
+                    gain,
+                    Tween::ms(2.0, self.sample_rate),
+                ))
+            }
+        };
+        if let QueuedAction::Position(change) = &action {
+            self.playback_at(frame).prepare(change);
+        }
+        let seq = self.queue.push(frame, action);
         if let (Some(capture), Some(command)) = (&mut self.capture, captured) {
             capture.push(TimestampedCommand {
                 at_frame: frame,
@@ -401,16 +389,19 @@ impl Performance {
             });
         }
         self.metrics.queue_depth_max = self.metrics.queue_depth_max.max(self.queue.len());
-        seq
+        Ok(seq)
     }
 
     /// Schedule a command at `at`. Musical positions resolve to exact frames
     /// now; identical frames execute in submission order. A full queue
     /// rejects the command (counted in the metrics).
+    ///
+    /// On a streamable program, the first loop prepares just its region.
+    /// Seeking, rewinding or requesting another loop can render and cache the
+    /// full stereo program here (eight bytes per frame).
     pub fn schedule(&mut self, command: Command, at: At) -> Result<u64, PerformanceError> {
         let frame = self.resolve(&at)?;
-        self.require_queue_room()?;
-        Ok(self.enqueue(command, frame))
+        self.enqueue(command, frame, true)
     }
 
     /// Schedule a stinger: render the doc NOW — the fire inside [`fill`](AudioSource::fill)
@@ -428,31 +419,13 @@ impl Performance {
             buf.push(right[i]);
         }
         let samples: Arc<[f32]> = buf.into();
-        // Pre-reserve voice room for every queued stinger (including this
-        // one): the fire then never grows the Vec on the render path.
-        let pending = self
-            .queue
-            .iter()
-            .filter(|c| matches!(c.action, Command::Stinger { .. }))
-            .count()
-            + 1;
-        self.stingers.reserve(pending);
-        Ok(self.enqueue(Command::Stinger { samples, gain }, frame))
+        self.enqueue(Command::Stinger { samples, gain }, frame, true)
     }
 
     /// Schedule a program swap (crossfaded at `at`). The target must load
     /// clean — a rejected target changes nothing (the last valid program
     /// keeps running).
     pub fn swap_to(&mut self, program: Arc<Program>, at: At) -> Result<u64, PerformanceError> {
-        program
-            .verify()
-            .map_err(|e| PerformanceError::BadProgram(e.to_string()))?;
-        if program.doc.sample_rate != self.sample_rate {
-            return Err(PerformanceError::BadProgram(format!(
-                "sample rate mismatch — performance is {} Hz, program is {} Hz",
-                self.sample_rate, program.doc.sample_rate
-            )));
-        }
         self.schedule(Command::Swap(program), at)
     }
 
@@ -462,24 +435,23 @@ impl Performance {
     /// older pending seek (defined interruption behavior). An unknown
     /// section is rejected now — never a silent no-op later.
     pub fn transition_to_section(&mut self, name: &str, at: At) -> Result<u64, PerformanceError> {
-        if !self.program.meta.sections.iter().any(|s| s.name == name) {
+        let frame = self.resolve(&at)?;
+        if self.playback_at(frame).section_frame(name).is_none() {
             return Err(PerformanceError::UnknownPosition(name.to_string()));
         }
-        let frame = self.resolve(&at)?;
         // Drop pending section seeks; executed ones are history.
         let replaced: Vec<u64> = self
             .queue
             .iter()
-            .filter(|c| matches!(c.action, Command::SeekSection(_)))
+            .filter(|c| matches!(c.action, QueuedAction::Position(PositionChange::Section(_))))
             .map(|c| c.seq)
             .collect();
         self.queue
-            .retain(|c| !matches!(c.action, Command::SeekSection(_)));
+            .retain(|c| !matches!(c.action, QueuedAction::Position(PositionChange::Section(_))));
         if let Some(capture) = &mut self.capture {
             capture.retain(|c| !replaced.contains(&c.seq));
         }
-        self.require_queue_room()?;
-        Ok(self.enqueue(Command::SeekSection(name.to_string()), frame))
+        self.enqueue(Command::SeekSection(name.to_string()), frame, true)
     }
 
     /// Start recording scheduled commands for deterministic replay.
@@ -492,28 +464,15 @@ impl Performance {
         self.capture.take().unwrap_or_default()
     }
 
-    /// Replay captured commands at their recorded frames, in order.
+    /// Replay commands at their recorded frames, in order. A full queue or an
+    /// invalid swap drops that command and increments the dropped-command metric.
     pub fn replay(&mut self, commands: &[TimestampedCommand]) {
-        // Same pre-reservation as `stinger()`: replayed stingers must not
-        // grow the voice Vec at fire time either (control side here).
-        let stingers = commands
-            .iter()
-            .filter(|c| matches!(c.command, Command::Stinger { .. }))
-            .count();
-        if stingers > 0 {
-            self.stingers.reserve(stingers);
-        }
         for c in commands {
-            // Bypass capture (a replay isn't a new session) and the queue cap
-            // is respected: a captured queue always fits again. Swap sources
-            // build here too — replay IS schedule time.
-            if self.queue.len() >= COMMAND_QUEUE_CAP {
+            if let Err(PerformanceError::BadProgram(_)) =
+                self.enqueue(c.command.clone(), c.at_frame, false)
+            {
+                // QueueFull is already counted at admission.
                 self.metrics.commands_dropped += 1;
-                continue;
-            }
-            let seq = self.queue.push(c.at_frame, c.command.clone());
-            if let Command::Swap(program) = &c.command {
-                self.swap_sources.insert(seq, SongSource::build(program));
             }
         }
     }
@@ -522,10 +481,10 @@ impl Performance {
     /// Applying it returns the performance to this exact control state.
     pub fn snapshot(&self) -> PerformanceSnapshot {
         PerformanceSnapshot {
-            position: self.transport.position_frames(),
-            state: self.transport.state(),
+            position: self.active.transport.position_frames(),
+            state: self.active.transport.state(),
             master_gain: self.gain.target(),
-            loop_range: self.transport.loop_range(),
+            loop_range: self.active.transport.loop_range(),
         }
     }
 
@@ -533,77 +492,41 @@ impl Performance {
     pub fn apply_snapshot(&mut self, snapshot: &PerformanceSnapshot) {
         self.gain = Ramp::new(snapshot.master_gain);
         if let Some((start, end)) = snapshot.loop_range {
-            self.transport.set_loop_frames(start, end);
+            self.active.transport.set_loop_frames(start, end);
         } else {
-            self.transport.clear_loop();
+            self.active.transport.clear_loop();
         }
         match snapshot.state {
-            TransportState::Stopped => self.transport.stop(),
-            TransportState::Playing => self.transport.play(),
-            TransportState::Paused => self.transport.pause(),
+            TransportState::Stopped => self.active.transport.stop(),
+            TransportState::Playing => self.active.transport.play(),
+            TransportState::Paused => self.active.transport.pause(),
         }
-        self.transport.seek_frame(snapshot.position);
-        self.song.seek(self.transport.position_frames() as usize);
+        self.active.prepare_seek();
+        self.active.seek_frame(snapshot.position);
     }
 
     /// Execute one command (at its exact frame).
-    fn execute(&mut self, stamped: Stamped<Command>) {
+    fn execute(&mut self, action: QueuedAction) {
         self.metrics.commands_executed += 1;
-        match stamped.action {
-            Command::Play => self.transport.play(),
-            Command::Pause => self.transport.pause(),
-            Command::Stop => {
-                self.transport.stop();
-                self.song.seek(0);
-            }
-            Command::SeekBeat(beat) => {
-                let frame = self.transport.frame_at_beat(beat);
-                self.transport.seek_frame(frame);
-                self.song.seek(frame as usize);
-            }
-            Command::SeekBar(bar) => {
-                let frame = self.transport.frame_at_bar(bar);
-                self.transport.seek_frame(frame);
-                self.song.seek(frame as usize);
-            }
-            Command::SeekSection(name) => {
-                if let Some(section) = self.program.meta.sections.iter().find(|s| s.name == name) {
-                    let frame = self.transport.frame_at_bar(section.bar);
-                    self.transport.seek_frame(frame);
-                    self.song.seek(frame as usize);
-                }
-            }
-            Command::SetLoopBars(start, end) => {
-                self.transport.set_loop_bars(start, end);
-            }
-            Command::ClearLoop => self.transport.clear_loop(),
-            Command::SetGain(gain) => {
+        match action {
+            QueuedAction::Play => self.active.transport.play(),
+            QueuedAction::Pause => self.active.transport.pause(),
+            QueuedAction::Position(change) => self.active.apply(change),
+            QueuedAction::ClearLoop => self.active.transport.clear_loop(),
+            QueuedAction::Gain(gain) => {
                 self.gain
                     .set(gain.clamp(0.0, 2.0), Tween::frames(GAIN_RAMP_FRAMES));
             }
-            Command::Swap(program) => {
-                // The source was pre-built at schedule time (off the audio
-                // path); a foreign id (a hand-built command that never went
-                // through schedule) is inert, like a foreign stinger.
-                if let Some(new_source) = self.swap_sources.remove(&stamped.seq) {
-                    let outgoing = std::mem::replace(&mut self.song, new_source);
-                    let mut weight = Ramp::new(1.0);
-                    weight.set(0.0, Tween::frames(SWAP_FADE_FRAMES));
-                    self.fade = Some((outgoing, weight));
-                    self.transport = Transport::for_program(&program);
-                    self.transport.play();
-                    self.program = program;
-                    self.metrics.swaps += 1;
-                }
+            QueuedAction::Swap(next) => {
+                let outgoing = std::mem::replace(&mut self.active, *next);
+                let mut weight = Ramp::new(1.0);
+                weight.set(0.0, Tween::frames(SWAP_FADE_FRAMES));
+                self.fade = Some((outgoing.source, weight));
+                self.active.transport.play();
+                self.metrics.swaps += 1;
             }
-            Command::Stinger { samples, gain } => {
-                // The declick ramp: 1.0 → the scheduled gain over 2 ms (the
-                // same shape the engine applies to a fresh one-shot).
-                self.stingers.push(OneShot::new(
-                    samples,
-                    gain,
-                    Tween::ms(2.0, self.sample_rate),
-                ));
+            QueuedAction::Stinger(stinger) => {
+                self.stingers.push(stinger);
                 self.metrics.stingers_fired += 1;
             }
         }
@@ -623,56 +546,11 @@ impl Performance {
         if self.scratch_e.len() < out.len() {
             self.scratch_e.resize(out.len(), 0.0);
         }
-        if self.transport.is_playing() {
-            // Loop-aware: a slice spanning the loop end is rendered in
-            // chunks, so the post-wrap part of the slice comes from the
-            // loop start — not from past the loop end.
-            let mut done = 0usize;
-            while done < frames {
-                let chunk = match self.transport.loop_range() {
-                    Some((_, end)) => {
-                        let pos = self.transport.position_frames();
-                        (end.saturating_sub(pos) as usize).min(frames - done)
-                    }
-                    None => frames - done,
-                };
-                if chunk == 0 {
-                    // At the loop end: wrap before rendering further.
-                    let advance = self.transport.advance(0);
-                    if advance.wrapped
-                        && let Some((start, _)) = self.transport.loop_range()
-                    {
-                        self.song.seek(start as usize);
-                    }
-                    continue;
-                }
-                self.song.fill(
-                    &mut self.scratch_l[done..done + chunk],
-                    &mut self.scratch_r[done..done + chunk],
-                );
-                let advance = self.transport.advance(chunk as u64);
-                done += chunk;
-                if advance.wrapped
-                    && let Some((start, _)) = self.transport.loop_range()
-                {
-                    self.song.seek(start as usize);
-                }
-                if advance.finished {
-                    // Stopped at the program end: silence the rest.
-                    self.scratch_l[done..frames].fill(0.0);
-                    self.scratch_r[done..frames].fill(0.0);
-                    break;
-                }
-            }
-        } else {
-            self.scratch_l[..frames].fill(0.0);
-            self.scratch_r[..frames].fill(0.0);
-        }
+        self.active
+            .fill(&mut self.scratch_l[..frames], &mut self.scratch_r[..frames]);
         // The outgoing program's tail during a swap crossfade (rendered here;
         // its weight advances per frame in the mix loop below).
-        let fading = self.fade.is_some();
-        if fading {
-            let (outgoing, _) = self.fade.as_mut().expect("checked");
+        if let Some((outgoing, _)) = &mut self.fade {
             outgoing.fill(
                 &mut self.scratch_fl[..frames],
                 &mut self.scratch_fr[..frames],
@@ -733,7 +611,7 @@ impl AudioSource for Performance {
                         done += at;
                     }
                     let stamped = self.queue.pop_due(self.clock).expect("front was due");
-                    self.execute(stamped);
+                    self.execute(stamped.action);
                 }
                 None => {
                     self.render_slice(&mut out[done * 2..]);
@@ -861,6 +739,24 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_stops_at_the_exact_program_end_inside_a_block() {
+        let mut program = other_program();
+        let edited = Arc::make_mut(&mut program);
+        // An oscillator would continue past the finite document if the block
+        // were handed to the free-running stream in its entirety.
+        edited.doc.root = serde_json::from_str(r#"{"type":"sine","freq":440}"#).unwrap();
+        edited.hash = edited.computed_hash();
+        edited.verify().unwrap();
+        let mut p = Performance::new(program);
+        let frames = p.transport().length_frames() as usize;
+        p.schedule(Command::Play, At::Immediate).unwrap();
+        let audio = fill_all(&mut p, frames + 128, frames + 128);
+        assert!(audio[..frames * 2].iter().any(|&x| x != 0.0));
+        assert!(audio[frames * 2..].iter().all(|&x| x == 0.0));
+        assert_eq!(p.transport().state(), TransportState::Stopped);
+    }
+
+    #[test]
     fn scheduled_gain_lands_on_the_exact_frame() {
         let program = demo_program();
         let expected = bounce_interleaved(&program);
@@ -942,6 +838,13 @@ mod tests {
         // An unknown section is a structured error, not a silence.
         let mut p = Performance::new(demo_program());
         assert!(p.transition_to_section("nope", At::Immediate).is_err());
+
+        let mut p = Performance::new(other_program());
+        p.swap_to(demo_program(), At::Frame(100)).unwrap();
+        assert!(p.transition_to_section("second", At::Frame(99)).is_err());
+        p.transition_to_section("second", At::Frame(100)).unwrap();
+        fill_all(&mut p, 101, 101);
+        assert_eq!(p.transport().position_frames(), bar2 as u64 + 1);
     }
 
     #[test]
@@ -1065,6 +968,83 @@ mod tests {
     }
 
     #[test]
+    fn scheduling_and_replay_validate_swaps_before_admission() {
+        let original = demo_program();
+        let mut p = Performance::new(original.clone());
+        p.start_capture();
+        let mut edited = other_program();
+        Arc::make_mut(&mut edited).hash ^= 1;
+        let invalid = [other_program_at(48_000), edited];
+        for target in &invalid {
+            assert!(matches!(
+                p.schedule(Command::Swap(target.clone()), At::Immediate),
+                Err(PerformanceError::BadProgram(_))
+            ));
+        }
+        assert_eq!(p.queue_depth(), 0);
+        let commands = [
+            Command::Swap(invalid[0].clone()),
+            Command::Swap(invalid[1].clone()),
+            Command::Play,
+        ];
+        let replay: Vec<_> = commands
+            .into_iter()
+            .enumerate()
+            .map(|(i, command)| TimestampedCommand {
+                at_frame: 0,
+                seq: i as u64,
+                command,
+            })
+            .collect();
+        p.replay(&replay);
+        assert!(p.stop_capture().is_empty());
+        assert_eq!(p.queue_depth(), 1);
+        fill_all(&mut p, 8, 8);
+        assert!(Arc::ptr_eq(p.program(), &original));
+        assert!(p.transport().is_playing());
+        let metrics = p.metrics();
+        assert_eq!(metrics.commands_dropped, 2);
+        assert_eq!(metrics.commands_executed, 1);
+        assert_eq!(metrics.queue_depth_max, 1);
+    }
+
+    #[test]
+    fn a_queued_loop_uses_the_program_playing_at_its_frame() {
+        let original = demo_program();
+        let target = other_program();
+        let bar = Transport::for_program(&target).frame_at_bar(1) as usize;
+        let expected = bounce_interleaved(&target);
+        // A swap can be inserted before an already queued loop. On a tie,
+        // only a loop submitted after the swap belongs to the new program.
+        for (swap_first, loop_frame, loops) in
+            [(false, 51, true), (true, 50, true), (false, 50, false)]
+        {
+            let mut p = Performance::new(original.clone());
+            p.start_capture();
+            let swap = Command::Swap(target.clone());
+            if swap_first {
+                p.schedule(swap.clone(), At::Frame(50)).unwrap();
+            }
+            p.schedule(Command::SetLoopBars(0, 1), At::Frame(loop_frame))
+                .unwrap();
+            if !swap_first {
+                p.schedule(swap, At::Frame(50)).unwrap();
+            }
+            let captured = p.stop_capture();
+            let got = fill_all(&mut p, 50 + bar + 128, 333);
+            assert_eq!(p.transport().loop_range().is_some(), loops);
+            let pos = if loops { 0 } else { bar };
+            assert_eq!(
+                bits(&got[(50 + bar) * 2..]),
+                bits(&expected[pos * 2..(pos + 128) * 2])
+            );
+            let mut replay = Performance::new(original.clone());
+            replay.replay(&captured);
+            assert_eq!(bits(&fill_all(&mut replay, got.len() / 2, 512)), bits(&got));
+        }
+    }
+
+    #[test]
     fn a_full_queue_rejects_and_counts() {
         let mut p = Performance::new(demo_program());
         for i in 0..COMMAND_QUEUE_CAP {
@@ -1093,11 +1073,11 @@ mod tests {
         );
 
         let mut stopped = Performance::new(demo_program());
-        stopped.transport.seek_frame(12_345);
+        stopped.active.transport.seek_frame(12_345);
         let snap = stopped.snapshot();
         stopped.apply_snapshot(&snap);
-        assert_eq!(stopped.transport.state(), TransportState::Stopped);
-        assert_eq!(stopped.transport.position_frames(), 12_345);
+        assert_eq!(stopped.transport().state(), TransportState::Stopped);
+        assert_eq!(stopped.transport().position_frames(), 12_345);
     }
 
     #[test]

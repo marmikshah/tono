@@ -65,6 +65,10 @@ impl<A> Timeline<A> {
         self.items.iter()
     }
 
+    pub(crate) fn iter_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut Stamped<A>> {
+        self.items.iter_mut()
+    }
+
     /// The latest-firing queued action.
     #[cfg(test)]
     pub(crate) fn last(&self) -> Option<&Stamped<A>> {
