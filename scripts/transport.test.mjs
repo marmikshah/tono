@@ -1,14 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import ts from 'typescript';
-
-const source = await readFile(new URL('../docs/.vitepress/theme/composables/useAudio.ts', import.meta.url), 'utf8');
-const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
-  .replace(/^import .*;\n/gm, '').replace('export function useAudioPlayer', 'function useAudioPlayer');
+import { createAudioPlayer, createPlayerState } from '../docs/.vitepress/theme/audio/player.ts';
 
 function playerHarness() {
-  let unmount;
   let frameId = 0;
   const frames = new Map();
   const contexts = [], nodes = [], media = [];
@@ -60,24 +54,27 @@ function playerHarness() {
     render(url) { renders.push(url); return render(url); },
     dispose() { this.disposed = true; },
   };
-  const dependencies = {
-    onMounted: (callback) => callback(), onBeforeUnmount: (callback) => { unmount = callback; }, reactive: (state) => state,
-    sampleId: (sample) => sample.source, sampleUrl: (source) => source,
-    createRenderer: () => renderer, encodeWav: () => { throw new Error('Unexpected export in transport test'); },
-    documentSource: (document) => typeof document === 'string' ? document : JSON.stringify(document), documentKey: (source) => `document:${source}`,
-    Audio: MockAudio, AudioContext: MockContext,
-    requestAnimationFrame: (callback) => { const id = ++frameId; frames.set(id, callback); return id; },
-    cancelAnimationFrame: (id) => frames.delete(id),
+  const host = {
+    createMedia: () => new MockAudio(),
+    createContext: () => new MockContext(),
+    createRenderer: () => renderer,
+    requestFrame: (callback) => { const id = ++frameId; frames.set(id, callback); return id; },
+    cancelFrame: (id) => frames.delete(id),
   };
-  const factory = new Function(...Object.keys(dependencies), `${code}\nreturn useAudioPlayer;`)(...Object.values(dependencies));
+  function createPlayer() {
+    const player = createAudioPlayer(createPlayerState(), host);
+    player.mount();
+    return player;
+  }
+  const player = createPlayer();
   return {
-    player: factory(), createAnotherPlayer: factory, contexts, nodes, media, renders, renderer,
+    player, createAnotherPlayer: createPlayer, contexts, nodes, media, renders, renderer,
     tick(seconds) {
       contexts.forEach((context) => { context.currentTime += seconds; });
       const callbacks = [...frames.values()]; frames.clear(); callbacks.forEach((callback) => callback());
     },
     setRender: (callback) => { render = callback; },
-    unmount: () => unmount(),
+    unmount: player.dispose,
   };
 }
 
@@ -157,6 +154,18 @@ test('stop cancels pending playback and changed documents with the same ID never
   assert.equal(nodes.filter((node) => node.active).length, 0);
   assert.equal(harness.renderer.disposed, true);
   assert.equal(harness.contexts[0].closed, true);
+});
+
+test('a recipe resumes its render and changing its URL replaces it', async () => {
+  const { player, renders } = playerHarness();
+  await player.toggleRecipe('sample', '/first.json');
+  await player.toggleActive();
+  await player.toggleActive();
+  assert.deepEqual(renders, ['/first.json']);
+  await player.toggleRecipe('sample', '/second.json');
+  assert.deepEqual(renders, ['/first.json', '/second.json']);
+  assert.equal(player.state.playing, true);
+  player.dispose();
 });
 
 test('media transport follows metadata and supports seek, volume, pause and replay', async () => {
