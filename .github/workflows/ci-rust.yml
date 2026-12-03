@@ -42,6 +42,8 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Test every crate and feature
         run: cargo test --locked --workspace --all-features
+      - name: Check the pinned Program hash with insertion-ordered JSON maps
+        run: cargo test --locked -p tono-core --features serde_json/preserve_order --test equivalence the_reference_song_pins_the_cross_language_hash
       - name: Check lean and independent core features
         shell: bash
         run: |

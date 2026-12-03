@@ -162,25 +162,19 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     h
 }
 
-/// The canonical form of a resolved document: UTF-8 JSON, object
-/// keys sorted (the serde_json default map), no insignificant whitespace,
-/// floats in shortest-round-trip form. Two equivalent songs — authored in
-/// Rust or Python — serialize to the same bytes.
-fn canonical_json<T: Serialize>(value: &T) -> Vec<u8> {
-    // serde_json's Map is a BTreeMap without the preserve_order feature, so
-    // to_value→to_string is already the canonicalization (sorted keys,
-    // compact separators, ryu float formatting).
-    let value = serde_json::to_value(value).expect("canonical content serializes");
-    serde_json::to_string(&value)
-        .expect("a resolved document serializes")
-        .into_bytes()
+/// A host can enable serde_json's preserve_order feature for the whole build.
+/// Sorting every object explicitly keeps the on-disk hash portable between hosts.
+fn canonical_hash(mut value: serde_json::Value) -> u64 {
+    value.sort_all_objects();
+    let bytes = serde_json::to_vec(&value).expect("a JSON value serializes");
+    fnv1a(&bytes)
 }
 
 /// The canonical content hash of a resolved document: FNV-1a over its
 /// canonical JSON. Independent of the authoring structure and of serialization
 /// formatting — equivalent songs hash equal, from Rust or Python alike.
 pub fn content_hash(doc: &SoundDoc) -> u64 {
-    fnv1a(&canonical_json(doc))
+    canonical_hash(serde_json::to_value(doc).expect("a resolved document serializes"))
 }
 
 impl Program {
@@ -191,7 +185,7 @@ impl Program {
             .as_object_mut()
             .expect("a program serializes as an object")
             .remove("hash");
-        fnv1a(&canonical_json(&value))
+        canonical_hash(value)
     }
 
     /// Render the full program to mono samples through the standard engine.

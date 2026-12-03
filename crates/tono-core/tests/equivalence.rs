@@ -52,6 +52,14 @@ fn the_reference_song_pins_the_cross_language_hash() {
     // same song via the typed Python API and pins the same hash; if this
     // value changes, change both or the languages disagree.
     assert_eq!(program.hash, 0x11EE_57F2_CF7C_7447_u64);
+    assert_eq!(
+        tono_core::program::content_hash(&program.doc),
+        0x5C8A_D081_AED2_AAFE
+    );
+    assert_eq!(
+        Program::from_json(&program.to_json()).unwrap().hash,
+        program.hash
+    );
 }
 
 #[test]
