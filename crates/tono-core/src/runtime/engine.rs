@@ -2,6 +2,7 @@
 //! and per-instance parameter re-renders.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use super::SCRATCH_FRAMES;
 use super::ramp::{Ramp, Tween};
@@ -97,8 +98,8 @@ pub struct PreparedVoice {
 
 #[derive(Clone)]
 enum VoiceState {
-    /// The patch instantiated at its defaults, at the engine's rate.
-    Doc(Box<SoundDoc>),
+    /// The immutable patch can be instantiated after releasing the engine lock.
+    Patch(Arc<Patch>),
     Rendered(Player),
 }
 
@@ -106,10 +107,15 @@ impl PreparedVoice {
     /// Render the voice's audio now, if it is not rendered yet. This is the
     /// O(duration) step; call it wherever a render may block.
     pub fn render(&mut self) {
-        if let VoiceState::Doc(doc) = &self.state {
-            let player = Player::new((**doc).clone());
-            self.state = VoiceState::Rendered(player);
+        if let VoiceState::Patch(patch) = &self.state {
+            self.state = VoiceState::Rendered(self.render_patch(patch));
         }
+    }
+
+    fn render_patch(&self, patch: &Patch) -> Player {
+        let mut doc = Engine::build_doc(patch, &self.values, &BTreeMap::new());
+        doc.sample_rate = self.sample_rate;
+        Player::new(doc)
     }
 
     /// Whether [`render`](Self::render) has run.
@@ -178,7 +184,7 @@ pub(super) struct Instance {
 /// rate-limit parameter automation on the control side.
 pub struct Engine {
     sample_rate: u32,
-    patches: Vec<Patch>,
+    patches: Vec<Arc<Patch>>,
     pub(super) instances: Vec<Instance>,
     next_id: u64,
     /// Optional polyphony budget; `None` = unlimited (the default).
@@ -230,7 +236,7 @@ impl Engine {
     /// Load a parametric [`Patch`] as a resource; its named params become
     /// [`ParamId`]s via [`Engine::param`].
     pub fn load_patch(&mut self, patch: &Patch) -> PatchId {
-        self.patches.push(patch.clone());
+        self.patches.push(Arc::new(patch.clone()));
         PatchId(self.patches.len() - 1)
     }
 
@@ -303,16 +309,29 @@ impl Engine {
     /// [`spawn_prepared`](Self::spawn_prepared), without rendering it. `None`
     /// if the patch is not loaded in this engine.
     pub fn prepare(&self, patch: PatchId) -> Option<PreparedVoice> {
-        let values = self.patches.get(patch.0).map(Patch::defaults)?;
-        let mut doc = self.build_doc(patch.0, &values, &BTreeMap::new());
-        // Instances render at the engine's rate, not each doc's own — one internal
-        // rate for the whole mix (resampling to the device belongs at the adapter).
-        doc.sample_rate = self.sample_rate;
+        self.prepare_with_params(patch, &BTreeMap::new())
+    }
+
+    /// Prepare a new voice with its named parameters applied from the first
+    /// sample. Omitted parameters use their patch defaults. Unknown names are
+    /// ignored. Render the returned voice outside the engine lock.
+    pub fn prepare_with_params(
+        &self,
+        patch: PatchId,
+        params: &BTreeMap<String, f32>,
+    ) -> Option<PreparedVoice> {
+        let resource = self.patches.get(patch.0)?;
+        let mut values = resource.defaults();
+        for (name, value) in &mut values {
+            if let Some(initial) = params.get(name) {
+                *value = *initial;
+            }
+        }
         Some(PreparedVoice {
             patch: patch.0,
             sample_rate: self.sample_rate,
             values,
-            state: VoiceState::Doc(Box::new(doc)),
+            state: VoiceState::Patch(resource.clone()),
         })
     }
 
@@ -334,7 +353,7 @@ impl Engine {
             return InstanceHandle(0);
         }
         let mut player = match voice.state {
-            VoiceState::Doc(doc) => Player::new(*doc),
+            VoiceState::Patch(ref patch) => voice.render_patch(patch),
             VoiceState::Rendered(player) => player,
         };
         player.looping = looping;
@@ -399,13 +418,13 @@ impl Engine {
     /// Instantiate the patch with `values` and apply per-layer gain overrides;
     /// falls back to the bare template if an edit fails (never a corrupt graph).
     fn build_doc(
-        &self,
-        patch: usize,
+        patch: &Patch,
         values: &BTreeMap<String, f32>,
         layer_gains: &BTreeMap<usize, f32>,
     ) -> SoundDoc {
-        let p = &self.patches[patch];
-        let doc = p.instantiate(values).unwrap_or_else(|_| p.doc.clone());
+        let doc = patch
+            .instantiate(values)
+            .unwrap_or_else(|_| patch.doc.clone());
         if layer_gains.is_empty() {
             return doc;
         }
@@ -493,14 +512,9 @@ impl Engine {
     /// Re-render instance `idx` from its current values and crossfade the outgoing
     /// audio into the new render over `tw` (a min fade avoids clicks).
     fn rerender(&mut self, idx: usize, tw: Tween) {
-        let (patch, looping, pos) = {
-            let i = &self.instances[idx];
-            (i.patch, i.player.looping, i.player.position())
-        };
-        let values = self.instances[idx].values.clone();
-        let layer_gains = self.instances[idx].layer_gains.clone();
-        let doc = self.build_doc(patch, &values, &layer_gains);
-        let fresh = self.new_player(doc, looping, pos);
+        let i = &self.instances[idx];
+        let doc = Self::build_doc(&self.patches[i.patch], &i.values, &i.layer_gains);
+        let fresh = self.new_player(doc, i.player.looping, i.player.position());
 
         let fade = if tw.is_immediate() {
             Tween::ms(CROSSFADE_MIN_MS, self.sample_rate)

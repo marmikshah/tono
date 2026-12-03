@@ -256,6 +256,22 @@ fn a_voice_rendered_on_another_thread_matches_spawn() {
 }
 
 #[test]
+fn prepared_parameters_play_from_the_first_sample() {
+    let patch = pitch_patch();
+    let params = [("pitch".to_string(), 880.0), ("unused".to_string(), 0.5)].into();
+    let mut expected = Engine::new(48_000);
+    let p = expected.load(&patch.instantiate(&params).unwrap());
+    expected.play(p);
+
+    let mut engine = Engine::new(48_000);
+    let p = engine.load_patch(&patch);
+    let mut voice = engine.prepare_with_params(p, &params).unwrap();
+    voice.render();
+    engine.spawn_prepared(voice, Spawn::default());
+    assert_eq!(drain(&mut engine, 8), drain(&mut expected, 8));
+}
+
+#[test]
 fn a_cloned_prepared_voice_replays_the_same_render() {
     let mut e = Engine::new(48_000);
     let p = e.load_patch(&pitch_patch());

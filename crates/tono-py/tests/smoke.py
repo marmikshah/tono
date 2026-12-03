@@ -47,6 +47,9 @@ def test_live_engine_if_device_available() -> None:
         print(f"live engine skipped: {exc}")
         return
     assert engine.sample_rate == 48000
+    engine.load_patch((FIXTURES / "parametric-impact.patch.json").read_text()).trigger(
+        hardness=0.2, size=0.3
+    )
     engine.drumkit().note_on(36, 1.0)
     engine.instrument("warm_lead").note_on("C4", 0.9)
     del engine
