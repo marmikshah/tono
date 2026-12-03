@@ -13,12 +13,13 @@ use std::path::{Path, PathBuf};
 
 use clap::builder::TypedValueParser;
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use export::{render_to_dir, write_bounce};
 use tono_core::dsl::SoundDoc;
-use tono_core::render;
 
 mod audio;
 mod audition;
 mod compile;
+mod export;
 mod generation;
 mod imaging;
 #[cfg(feature = "midi")]
@@ -458,83 +459,6 @@ fn wait_for_change(
     }
 }
 
-/// Write a stereo pair as `<stem>.<format>` and return the path.
-fn write_audio(
-    out_dir: &Path,
-    stem: &str,
-    format: Format,
-    left: &[f32],
-    right: &[f32],
-    sample_rate: u32,
-) -> anyhow::Result<PathBuf> {
-    let path = out_dir.join(format!("{stem}.{}", format.extension()));
-    match format {
-        Format::Wav => crate::audio::write_wav_stereo(&path, left, right, sample_rate, 16)?,
-        #[cfg(feature = "encode")]
-        Format::Flac => crate::audio::write_flac(&path, &[left, right], sample_rate, 16)?,
-        #[cfg(feature = "encode")]
-        Format::Ogg => crate::audio::write_ogg(&path, &[left, right], sample_rate, 0.7)?,
-        // The value parser already refused these on a build without encoders.
-        #[cfg(not(feature = "encode"))]
-        Format::Flac | Format::Ogg => {
-            format.ensure_encodable().map_err(anyhow::Error::msg)?;
-        }
-    }
-    Ok(path)
-}
-
-/// The full render pipeline for one doc: audio file (+ `smpl` chunk for loop
-/// docs), the two feedback images, and the stats JSON — printing each output
-/// path. Shared by `render`, `vary`, and `generate`.
-fn render_to_dir(doc: &SoundDoc, stem: &str, out_dir: &Path, format: Format) -> anyhow::Result<()> {
-    let product = render::render_product(doc);
-    let treated = if product.stereo.is_none() && !matches!(doc.stereo, tono_core::dsl::Stereo::Mono)
-    {
-        Some(render::stereoize(
-            &product.mono,
-            doc.stereo,
-            doc.sample_rate,
-        ))
-    } else {
-        None
-    };
-    let stereo = product
-        .stereo
-        .as_ref()
-        .or(treated.as_ref())
-        .map(|(l, r)| (l.as_slice(), r.as_slice()));
-    let (left, right) = stereo.unwrap_or((&product.mono, &product.mono));
-
-    let audio_path = write_audio(out_dir, stem, format, left, right, doc.sample_rate)?;
-    // A `loop` doc's WAV carries a `smpl` chunk spanning the whole rendered
-    // loop body, so game engines loop at the sample-accurate points.
-    if format == Format::Wav
-        && matches!(doc.playback, tono_core::dsl::Playback::Loop { .. })
-        && !left.is_empty()
-    {
-        crate::audio::append_smpl_loop(
-            &audio_path,
-            doc.sample_rate,
-            0,
-            (left.len() as u32).saturating_sub(1),
-        )?;
-    }
-
-    // The feedback images + numeric analysis — the loop's "look at it" half.
-    // Level metrics measure the stereo pair when there is one (the export);
-    // the images read the mono mid.
-    let png = out_dir.join(format!("{stem}.png"));
-    let analysis = crate::imaging::analyze_to_disk(&product.mono, stereo, doc.sample_rate, &png)?;
-    let stats = out_dir.join(format!("{stem}.stats.json"));
-    fs::write(&stats, serde_json::to_string_pretty(&analysis)?)?;
-
-    println!("{}", audio_path.display());
-    println!("{}", png.display());
-    println!("{}", analysis.waveform_png_path);
-    println!("{}", stats.display());
-    Ok(())
-}
-
 /// `tono render --stems`: write every track and bus stem as a stereo WAV
 /// (pre-master-chain — they feed an external mixer). Stem ids carry `bus:`
 /// prefixes, sanitized to `bus_` for portable filenames.
@@ -769,31 +693,6 @@ fn catalog_cmd(args: CatalogArgs) -> anyhow::Result<()> {
     fs::create_dir_all(&out_dir)?;
     let doc = crate::audition::voice_demo_doc(&voice)?;
     render_to_dir(&doc, &sanitize_stem(&slug)?, &out_dir, format)
-}
-
-/// Write a bounced stereo render: the audio file plus the two feedback images
-/// and the stats JSON — the same output set as `tono render`, for material
-/// that didn't come from a document (the preset auditions).
-fn write_bounce(
-    stem: &str,
-    out_dir: &Path,
-    format: Format,
-    sample_rate: u32,
-    left: &[f32],
-    right: &[f32],
-) -> anyhow::Result<()> {
-    let audio_path = write_audio(out_dir, stem, format, left, right, sample_rate)?;
-    let mono: Vec<f32> = left.iter().zip(right).map(|(l, r)| 0.5 * (l + r)).collect();
-    let png = out_dir.join(format!("{stem}.png"));
-    let analysis = crate::imaging::analyze_to_disk(&mono, Some((left, right)), sample_rate, &png)?;
-    let stats = out_dir.join(format!("{stem}.stats.json"));
-    fs::write(&stats, serde_json::to_string_pretty(&analysis)?)?;
-
-    println!("{}", audio_path.display());
-    println!("{}", png.display());
-    println!("{}", analysis.waveform_png_path);
-    println!("{}", stats.display());
-    Ok(())
 }
 
 #[cfg(test)]
