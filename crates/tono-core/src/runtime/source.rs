@@ -114,7 +114,12 @@ impl StreamSource {
         } else {
             1.0
         };
-        Some(StreamSource {
+        Some(Self::with_gain(graph, gain))
+    }
+
+    fn with_gain(graph: StreamGraph, gain: f32) -> Self {
+        let stereo = graph.is_stereo();
+        StreamSource {
             graph,
             // Pre-sized so common host blocks never allocate in `fill`.
             scratch: vec![0.0; SCRATCH_FRAMES],
@@ -125,7 +130,20 @@ impl StreamSource {
             },
             gain,
             stereo,
-        })
+        }
+    }
+
+    /// A fresh cursor over the same document can reuse its measured peak.
+    pub(super) fn restarted(&self, doc: &SoundDoc) -> Self {
+        let graph = StreamGraph::try_from_doc(doc).expect("the same document was streamable");
+        Self::with_gain(graph, self.gain)
+    }
+
+    pub(super) fn fill_stereo(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.graph.fill_stereo(left, right);
+        for sample in left.iter_mut().chain(right) {
+            *sample *= self.gain;
+        }
     }
 }
 

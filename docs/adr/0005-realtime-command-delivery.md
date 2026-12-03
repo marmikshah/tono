@@ -25,7 +25,17 @@ The shared CPAL `Speaker` wrapper (`tono_core::speaker`, behind the core
 contention. It grows channel-adaptation scratch on first use or a
 larger block.
 
-Prepare stinger renders and verify replacement Programs while scheduling.
+Direct scheduling and replay share command preparation. Each queued swap owns
+its verified, sample-rate-matched Program, transport, and source. A queued
+stinger reserves its place among the active voices at submission time.
+
+For a streamable Program, forward playback reads the graph. Scheduling a bar
+loop renders the loop region and keeps a stream positioned at its end. Wraps rewind the
+cached audio. Clearing the loop finishes the current pass and resumes that
+stream. General seeks, rewinds, snapshot restores, or another valid loop
+request use one finite stereo buffer per affected Program. The full buffer
+costs eight bytes per frame and is prepared outside `fill`.
+
 A host that keeps an `Engine` or `AdaptiveMusic` behind a lock the callback
 only `try_lock`s renders outside that lock: `Engine::prepare` and
 `spawn_prepared` bracket a voice render that runs on any thread, and a

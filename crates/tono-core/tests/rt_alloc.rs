@@ -18,9 +18,8 @@
 //!
 //! Not covered (documented control-side operations, off the audio path):
 //! scheduling commands, `Performance::stinger`/`swap_to` and the
-//! `AdaptiveMusic` stinger calls (they render or reserve at schedule time), `Pump::pump` (the control thread's own buffer), and a
-//! stream seek / loop wrap (the `SongSource::Stream` rebuild is an O(duration)
-//! re-probe — a control-side operation).
+//! `AdaptiveMusic` stinger calls (they render or reserve at schedule time),
+//! and `Pump::pump` (the control thread's own buffer).
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -154,6 +153,44 @@ fn performance_fill_is_allocation_free_after_warmup() {
 }
 
 #[test]
+fn streamed_loop_wraps_and_exits_match_the_bounce_without_allocating() {
+    let program = program();
+    let (left, right) = program.render_stereo();
+    let mut p = Performance::new(program);
+    let start = p.transport().frame_at_bar(1) as usize;
+    let end = p.transport().frame_at_bar(2) as usize;
+    let span = end - start;
+    let clear = end + 2 * span + 137;
+    p.schedule(Command::SetLoopBars(1, 2), At::Immediate)
+        .unwrap();
+    p.schedule(Command::Play, At::Immediate).unwrap();
+    p.schedule(Command::ClearLoop, At::Frame(clear as u64))
+        .unwrap();
+
+    // Cross three wraps, clear mid-pass, then run beyond the cached window.
+    let mut audio = vec![0.0; (clear + span + 333) * 2];
+    start_counting();
+    for block in audio.chunks_mut(2 * 333) {
+        p.fill(block);
+    }
+    assert_eq!(stop_counting(), 0, "a prepared loop allocated inside fill");
+    for (i, frame) in audio.chunks_exact(2).enumerate() {
+        let pos = if i < end {
+            i
+        } else if i < clear {
+            start + (i - end) % span
+        } else {
+            start + (clear - end) % span + i - clear
+        };
+        assert_eq!(
+            [frame[0].to_bits(), frame[1].to_bits()],
+            [left[pos].to_bits(), right[pos].to_bits()],
+            "frame {i}"
+        );
+    }
+}
+
+#[test]
 fn performance_first_oversized_fill_grows_scratch_once() {
     let mut p = Performance::new(program());
     p.schedule(Command::Play, At::Immediate).unwrap();
@@ -182,28 +219,88 @@ fn performance_first_oversized_fill_grows_scratch_once() {
 }
 
 #[test]
+fn changing_a_running_loop_and_seeking_keeps_fill_allocation_free() {
+    let program = program();
+    let (left, right) = program.render_stereo();
+    let mut p = Performance::new(program);
+    let bar = p.transport().frame_at_bar(1) as usize;
+    p.schedule(Command::SetLoopBars(0, 1), At::Immediate)
+        .unwrap();
+    p.schedule(Command::Play, At::Immediate).unwrap();
+    let mut block = [0.0; 512];
+    let mut remaining = bar + 137;
+    while remaining > 0 {
+        let frames = remaining.min(block.len() / 2);
+        p.fill(&mut block[..frames * 2]);
+        remaining -= frames;
+    }
+
+    let now = p.clock();
+    p.schedule(Command::SetLoopBars(1, 2), At::Frame(now + 8))
+        .unwrap();
+    p.schedule(Command::SeekBar(1), At::Frame(now + 8)).unwrap();
+    p.schedule(Command::Stop, At::Frame(now + 16)).unwrap();
+    p.schedule(Command::ClearLoop, At::Frame(now + 20)).unwrap();
+    p.schedule(Command::Play, At::Frame(now + 20)).unwrap();
+    start_counting();
+    p.fill(&mut block);
+    assert_eq!(stop_counting(), 0);
+    for (i, frame) in block.chunks_exact(2).enumerate() {
+        let pos = match i {
+            0..8 => 137 + i,
+            8..16 => bar + i - 8,
+            16..20 => {
+                assert_eq!(frame, [0.0, 0.0]);
+                continue;
+            }
+            _ => i - 20,
+        };
+        assert_eq!(
+            [frame[0].to_bits(), frame[1].to_bits()],
+            [left[pos].to_bits(), right[pos].to_bits()],
+            "frame {i}"
+        );
+    }
+}
+
+#[test]
 fn performance_fill_firing_a_stinger_is_allocation_free() {
-    let mut p = Performance::new(program());
+    let program = program();
+    let mut p = Performance::new(program.clone());
+    p.start_capture();
     p.schedule(Command::Play, At::Immediate).unwrap();
     // Schedule-time work (the stinger's render + voice-capacity reserve)
     // happens HERE, off the audio path — before counting starts.
     p.stinger(&blip(), 0.8, At::Frame(8 * 1024)).unwrap();
+    let samples: Arc<[f32]> = vec![0.2; 256].into();
+    for _ in 0..8 {
+        p.schedule(
+            Command::Stinger {
+                samples: samples.clone(),
+                gain: 0.5,
+            },
+            At::Frame(8 * 1024),
+        )
+        .unwrap();
+    }
 
-    let mut block = vec![0.0f32; 1024 * 2];
-    for _ in 0..4 {
-        p.fill(&mut block); // frames 0..4096, counted off
+    let mut replay = Performance::new(program);
+    replay.replay(&p.stop_capture());
+    for mut performance in [p, replay] {
+        let mut block = [0.0f32; 1024 * 2];
+        performance.fill(&mut block);
+        start_counting();
+        for _ in 0..12 {
+            performance.fill(&mut block);
+        }
+        let allocs = stop_counting();
+        assert_eq!(
+            performance.metrics().stingers_fired,
+            9,
+            "all queued stingers fired"
+        );
+        assert_eq!(allocs, 0, "firing scheduled or replayed stingers allocated");
     }
-    start_counting();
-    for _ in 0..12 {
-        p.fill(&mut block); // the stinger fires at frame 8192, mid-block
-    }
-    let allocs = stop_counting();
-    assert_eq!(p.metrics().stingers_fired, 1, "the stinger really fired");
-    assert_eq!(
-        allocs, 0,
-        "firing a stinger inside Performance::fill must not render or allocate \
-         (the render happened at schedule time)"
-    );
 }
 
 #[test]
@@ -277,6 +374,10 @@ fn renderer_fill_is_allocation_free() {
 /// A small second program for swap tests (a plain lead, also streamable).
 fn other_program() -> Arc<tono_core::program::Program> {
     let mut song = Song::new("rt-alloc-other", 100.0);
+    song.tempo_map.push(tono_core::dsl::TempoPoint {
+        at: tono_core::units::Beat::zero(),
+        bpm: 100.0,
+    });
     song.add_track("lead", SeqWave::Square, amp());
     song.tracks[0].notes.push(note(0, 16, "A4"));
     Arc::new(
