@@ -6,7 +6,8 @@ use clap::Args;
 use serde::Serialize;
 use tono_core::generate::{SfxSpec, SfxTemplate, generate_sfx};
 
-use super::{Format, format_parser, render_to_dir, unit_interval};
+use super::export::render_to_dir;
+use super::{Format, format_parser, unit_interval};
 
 /// `tono generate`: the starter, its seed, the spec's controls, the batch.
 #[derive(Args)]
