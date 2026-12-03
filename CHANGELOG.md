@@ -6,6 +6,17 @@ Design decisions live in [docs/adr/](docs/adr/README.md).
 
 ## Unreleased
 
+- Program and document hashes now use sorted JSON keys even when a downstream
+  crate enables `serde_json/preserve_order`. The existing canonical hashes
+  are preserved. Recompile older bundles written with insertion-ordered hashes.
+- `Performance` prepares loop and seek audio on the scheduling thread. Direct
+  commands and replay also validate replacement programs, prepare their
+  transports, and reserve room for simultaneous stingers before playback.
+  A block crossing the end of a Program now stops at its exact final frame.
+- `Engine::prepare_with_params` accepts initial patch parameters. Python's
+  `PatchVoice.trigger(**params)` renders each trigger once, outside the audio
+  pump lock, with those values audible from the first sample.
+
 ## 1.12.0 — 2026-10-16
 
 Real-time hosts can render one-shots and stingers outside the lock their
