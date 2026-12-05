@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::SCRATCH_FRAMES;
+use super::handle::{ScopedId, new_owner};
 use super::ramp::{Ramp, Tween};
 use super::ring::{Controller, Renderer, spsc};
 use super::source::AudioSource;
@@ -24,27 +25,31 @@ const DECLICK_MS: f32 = 5.0;
 const CROSSFADE_MIN_MS: f32 = 8.0;
 
 /// Handle to a loaded patch — an immutable, shareable resource. Cheap to copy;
-/// spawn as many instances of it as you like.
+/// spawn as many instances as you like in the engine that loaded it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct PatchId(pub(crate) usize);
+pub struct PatchId(ScopedId<usize>);
 
-/// Handle to one live instance of a patch. Stable for the instance's lifetime;
+/// Handle to one live instance in its creating engine. Stable for the instance's lifetime;
 /// setters against a finished/unknown handle are no-ops.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct InstanceHandle(pub(super) u64);
+pub struct InstanceHandle(ScopedId<u64>);
+
+impl InstanceHandle {
+    const INACTIVE: Self = Self(ScopedId::new(0, 0));
+}
 
 /// A named patch parameter resolved to a typed handle at load — poke it by id on
 /// the hot path, never by string. Scoped to the [`PatchId`] it came from.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ParamId {
-    patch: usize,
+    patch: PatchId,
     index: usize,
 }
 
 /// A named mixer layer (a `tracks` entry) resolved to a typed handle at load.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct LayerId {
-    patch: usize,
+    patch: PatchId,
     index: usize,
 }
 
@@ -92,7 +97,7 @@ pub(super) fn balance(pan: f32) -> (f32, f32) {
 
 pub(super) struct Instance {
     pub(super) id: u64,
-    patch: usize,
+    patch: PatchId,
     /// Current parameter values (name → value); seeds the next re-render.
     values: BTreeMap<String, f32>,
     /// Per-layer gain overrides (track index → gain).
@@ -136,6 +141,7 @@ pub(super) struct Instance {
 /// `set_param` re-renders the whole doc per call with no coalescing —
 /// rate-limit parameter automation on the control side.
 pub struct Engine {
+    owner: usize,
     sample_rate: u32,
     patches: Vec<Arc<Patch>>,
     pub(super) instances: Vec<Instance>,
@@ -150,6 +156,7 @@ impl Engine {
     /// A fresh engine that renders at `sample_rate`.
     pub fn new(sample_rate: u32) -> Self {
         Engine {
+            owner: new_owner(),
             sample_rate,
             patches: Vec::new(),
             instances: Vec::new(),
@@ -190,36 +197,31 @@ impl Engine {
     /// [`ParamId`]s via [`Engine::param`].
     pub fn load_patch(&mut self, patch: &Patch) -> PatchId {
         self.patches.push(Arc::new(patch.clone()));
-        PatchId(self.patches.len() - 1)
+        PatchId(ScopedId::new(self.owner, self.patches.len() - 1))
+    }
+
+    fn patch(&self, id: PatchId) -> Option<&Arc<Patch>> {
+        self.patches.get(id.0.slot_in(self.owner)?)
     }
 
     /// Resolve a named parameter of a patch to a typed handle (once, off the hot
     /// path). `None` if the patch has no such param.
     pub fn param(&self, patch: PatchId, name: &str) -> Option<ParamId> {
-        // .get(): a PatchId is Copy and could come from another Engine — an
-        // unknown handle resolves to None, never a panic.
-        self.patches
-            .get(patch.0)?
+        self.patch(patch)?
             .params
             .iter()
             .position(|p| p.name == name)
-            .map(|index| ParamId {
-                patch: patch.0,
-                index,
-            })
+            .map(|index| ParamId { patch, index })
     }
 
     /// Resolve a named mixer layer (a `tracks` entry) to a typed handle. `None`
     /// if the patch's graph has no track with that id.
     pub fn layer(&self, patch: PatchId, name: &str) -> Option<LayerId> {
-        match &self.patches.get(patch.0)?.doc.root {
+        match &self.patch(patch)?.doc.root {
             Node::Tracks { tracks, .. } => tracks
                 .iter()
                 .position(|t| t.id.as_deref() == Some(name))
-                .map(|index| LayerId {
-                    patch: patch.0,
-                    index,
-                }),
+                .map(|index| LayerId { patch, index }),
             _ => None,
         }
     }
@@ -252,9 +254,7 @@ impl Engine {
     pub fn spawn(&mut self, patch: PatchId, how: Spawn) -> InstanceHandle {
         match self.prepare(patch) {
             Some(voice) => self.spawn_prepared(voice, how),
-            // .get() in prepare: a PatchId is Copy and could come from another
-            // Engine — return the inert handle rather than panic.
-            None => InstanceHandle(0),
+            None => InstanceHandle::INACTIVE,
         }
     }
 
@@ -333,11 +333,13 @@ impl Engine {
     }
 
     fn instance_mut(&mut self, h: InstanceHandle) -> Option<&mut Instance> {
-        self.instances.iter_mut().find(|i| i.id == h.0)
+        let index = self.find(h)?;
+        self.instances.get_mut(index)
     }
 
     fn find(&self, h: InstanceHandle) -> Option<usize> {
-        self.instances.iter().position(|i| i.id == h.0)
+        let id = h.0.slot_in(self.owner)?;
+        self.instances.iter().position(|i| i.id == id)
     }
 
     /// Set an instance's linear gain, smoothed over `tw` (no-op if finished).
@@ -368,11 +370,8 @@ impl Engine {
         if self.instances[idx].patch != param.patch {
             return;
         }
-        // .get(): a ParamId is Copy and could come from another Engine whose
-        // same-indexed patch has more params — never panic.
         let Some(name) = self
-            .patches
-            .get(param.patch)
+            .patch(param.patch)
             .and_then(|p| p.params.get(param.index))
             .map(|p| p.name.clone())
         else {
@@ -396,7 +395,7 @@ impl Engine {
     /// audio into the new render over `tw` (a min fade avoids clicks).
     fn rerender(&mut self, idx: usize, tw: Tween) {
         let i = &self.instances[idx];
-        let doc = Self::build_doc(&self.patches[i.patch], &i.values, &i.layer_gains);
+        let doc = Self::build_doc(&self.patches[i.patch.0.slot], &i.values, &i.layer_gains);
         let fresh = self.new_player(doc, i.player.looping, i.player.position());
 
         let fade = if tw.is_immediate() {
@@ -436,7 +435,7 @@ impl Engine {
 
     /// Whether a handle still refers to a live instance.
     pub fn is_active(&self, h: InstanceHandle) -> bool {
-        self.instances.iter().any(|i| i.id == h.0)
+        self.find(h).is_some()
     }
 
     /// The current crossfade weight of an instance (test-only introspection).

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use super::{Engine, Instance, InstanceHandle, PatchId, Spawn};
 use crate::patch::Patch;
 use crate::player::Player;
+use crate::runtime::handle::ScopedId;
 use crate::runtime::ramp::Ramp;
 
 /// A patch voice that can be rendered on a worker and played by its originating engine.
@@ -65,7 +66,7 @@ impl Engine {
         patch: PatchId,
         params: &BTreeMap<String, f32>,
     ) -> Option<PreparedVoice> {
-        let resource = self.patches.get(patch.0)?;
+        let resource = self.patch(patch)?;
         let mut values = resource.defaults();
         for (name, value) in &mut values {
             if let Some(initial) = params.get(name) {
@@ -90,16 +91,16 @@ impl Engine {
         let Spawn { looping, priority } = how;
         // Patch slots are local to an engine. The shared allocation identifies
         // the loaded resource even after a worker has rendered the voice.
-        let loaded = self.patches.get(voice.patch.0);
+        let loaded = self.patch(voice.patch);
         if !loaded.is_some_and(|patch| Arc::ptr_eq(patch, &voice.resource)) {
-            return InstanceHandle(0);
+            return InstanceHandle::INACTIVE;
         }
         // Enforce the polyphony budget (if any) before adding a voice.
         if let Some(max) = self.max_voices
             && !self.make_room(max, priority)
         {
             // Outranked by every sounding voice — deny (virtualize to silence).
-            return InstanceHandle(0);
+            return InstanceHandle::INACTIVE;
         }
         let mut player = voice.player.take().unwrap_or_else(|| voice.render_patch());
         player.looping = looping;
@@ -108,7 +109,7 @@ impl Engine {
         self.next_id += 1;
         self.instances.push(Instance {
             id,
-            patch: voice.patch.0,
+            patch: voice.patch,
             values: voice.values,
             layer_gains: BTreeMap::new(),
             player,
@@ -118,6 +119,6 @@ impl Engine {
             stopping: false,
             priority,
         });
-        InstanceHandle(id)
+        InstanceHandle(ScopedId::new(self.owner, id))
     }
 }
