@@ -29,6 +29,11 @@ Direct scheduling and replay share command preparation. Each queued swap owns
 its verified, sample-rate-matched Program, transport, and source. A queued
 stinger reserves its place among the active voices at submission time.
 
+Python pins a stinger's requested frame before rendering its audio. The pump
+can advance while the calling thread renders outside the pump mutex and Python
+GIL. At submission the queue checks capacity again. A missed deadline fires at
+the current render frame, which is also the frame recorded for replay.
+
 For a streamable Program, forward playback reads the graph. Scheduling a bar
 loop renders the loop region and keeps a stream positioned at its end. Wraps rewind the
 cached audio. Clearing the loop finishes the current pass and resumes that
