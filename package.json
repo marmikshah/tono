@@ -13,7 +13,7 @@
     "docs:test": "node --experimental-strip-types --test scripts/web-audio.test.mjs scripts/document.test.mjs scripts/studio.test.mjs scripts/transport.test.mjs && node --experimental-strip-types scripts/web-engine.test.mjs"
   },
   "devDependencies": {
-    "@types/node": "^22.20.4",
+    "@types/node": "^26.6.11",
     "typescript": "~5.9.3",
     "vitepress": "2.0.0-alpha.20",
     "vue": "^3.5.41",
