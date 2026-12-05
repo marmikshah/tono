@@ -89,18 +89,10 @@ fn higher_priority_steals_a_lower_one() {
         },
     );
     assert!(e.is_active(hi), "the high-priority voice got in");
-    // Exactly one low voice was declicked (stopping), not hard-cut.
-    let stopping: Vec<u64> = e
-        .instances
-        .iter()
-        .filter(|i| i.stopping)
-        .map(|i| i.id)
-        .collect();
-    assert_eq!(stopping.len(), 1, "one low voice is fading out");
-    assert!(
-        stopping == vec![a.0] || stopping == vec![b.0],
-        "the stolen voice is one of the two low loops"
-    );
+    assert!(e.is_active(a) && e.is_active(b), "the steal fades out");
+    e.fill(&mut [0.0; 1024]);
+    assert!(!e.is_active(a), "the oldest low-priority voice was stolen");
+    assert!(e.is_active(b) && e.is_active(hi));
 }
 
 #[test]
@@ -301,7 +293,10 @@ fn a_prepared_voice_cannot_take_the_same_patch_slot_in_another_engine() {
 
     let mut destination = Engine::new(48_000);
     let local = destination.load(&two_layer_doc());
-    assert_eq!(original, local);
+    assert_ne!(
+        original, local,
+        "the first slots belong to different engines"
+    );
     destination.set_max_voices(1);
     let playing = destination.play_looping(local);
 
@@ -323,7 +318,7 @@ fn a_prepared_voice_respects_its_engine_and_the_cap() {
     let p = other.load(&doc(0.5));
     let foreign = other.prepare(p).expect("loaded patch");
     let mut e = Engine::new(48_000);
-    e.load(&doc(0.5));
+    let p = e.load(&doc(0.5));
     let h = e.spawn_prepared(foreign, Spawn::default());
     assert!(
         !e.is_active(h),
@@ -331,7 +326,6 @@ fn a_prepared_voice_respects_its_engine_and_the_cap() {
     );
 
     e.set_max_voices(1);
-    let p = PatchId(0);
     let high = Spawn {
         priority: Priority::HIGH,
         ..Spawn::default()
@@ -919,6 +913,79 @@ fn split_zero_ring_is_floored_not_dead() {
     let mut out = vec![0.0f32; 2];
     assert_eq!(rend.fill(&mut out), 1);
     assert!(ctl.pump(8) > 0, "and keeps going after a drain");
+}
+
+#[test]
+fn foreign_handles_cannot_control_coincident_engine_slots() {
+    let mut a = Engine::new(44_100);
+    let mut b = Engine::new(44_100);
+    let patch_a = a.load_patch(&pitch_patch());
+    let patch_b = b.load_patch(&pitch_patch());
+    let voice_a = a.play_looping(patch_a);
+    let voice_b = b.play_looping(patch_b);
+    assert_ne!(patch_a, patch_b);
+    assert_ne!(voice_a, voice_b);
+    assert!(b.prepare(patch_a).is_none());
+    assert!(b.param(patch_a, "pitch").is_none());
+    let denied = b.play(patch_a);
+    assert!(!b.is_active(denied));
+    b.set_param(
+        voice_b,
+        a.param(patch_a, "pitch").unwrap(),
+        880.0,
+        Tween::IMMEDIATE,
+    );
+    assert!(b.fade_weight(0).is_none());
+    b.stop(voice_a, Tween::IMMEDIATE);
+    b.fill(&mut [0.0; 1024]);
+    assert!(!b.is_active(voice_a));
+    assert!(b.is_active(voice_b));
+
+    let layers_a = a.load(&two_layer_doc());
+    let layers_b = b.load(&two_layer_doc());
+    let layered_voice = b.play(layers_b);
+    assert!(b.layer(layers_a, "arp").is_none());
+    b.set_layer_gain(
+        layered_voice,
+        a.layer(layers_a, "arp").unwrap(),
+        0.0,
+        Tween::IMMEDIATE,
+    );
+    assert!(b.fade_weight(1).is_none());
+}
+
+#[test]
+fn foreign_handles_cannot_control_coincident_mixer_slots() {
+    let mut a = Mixer::new(44_100);
+    let mut b = Mixer::new(44_100);
+    let bus_a = a.bus("music");
+    let bus_b = b.bus("music");
+    let fx_a = a.fx_bus("fx", vec![]).unwrap();
+    let fx_b = b.fx_bus("fx", vec![]).unwrap();
+    let source_a = a.add_to(bus_a, Const { l: 1.0, r: 1.0 });
+    let source_b = b.add_to(bus_b, Const { l: 1.0, r: 1.0 });
+    assert_ne!(bus_a, bus_b);
+    assert_ne!(source_a, source_b);
+    assert_eq!(b.bus_named("master"), Some(BusId::MASTER));
+    assert_eq!(b.bus_named("music"), Some(bus_b));
+    assert_eq!(
+        b.set_bus_effects(bus_a, vec![]),
+        Err(MixerError::UnknownBus)
+    );
+    assert!(b.get_mut::<Const>(source_a).is_none());
+    b.set_bus_gain(bus_a, 0.0);
+    b.set_gain(source_a, 0.0);
+    b.remove(source_a);
+    assert!(b.contains(source_b));
+    b.set_send(bus_a, fx_b, 1.0);
+    b.set_send(bus_b, fx_a, 1.0);
+    let mut frame = [0.0; 2];
+    b.fill(&mut frame);
+    assert_eq!(frame, [1.0; 2]);
+    b.set_bus_gain(bus_b, 0.0);
+    b.add_to(bus_a, Const { l: 0.25, r: 0.25 });
+    b.fill(&mut frame);
+    assert_eq!(frame, [0.25; 2], "unknown destinations fall back to master");
 }
 
 #[test]

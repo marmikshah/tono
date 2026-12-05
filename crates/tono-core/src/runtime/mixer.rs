@@ -2,13 +2,14 @@
 //! post-fader sends over any set of [`AudioSource`]s.
 
 use super::SCRATCH_FRAMES;
+use super::handle::{ScopedId, new_owner};
 use super::source::AudioSource;
 use crate::dsl::Node;
 use crate::streaming::EffectChain;
 
-/// Handle to a source added to a [`Mixer`].
+/// Handle to a source in the [`Mixer`] that added it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct SourceId(u64);
+pub struct SourceId(ScopedId<u64>);
 
 /// Blanket-implemented for every source, so a [`Mixer`] can hand back a typed
 /// `&mut` to a source it owns without forcing `Any` onto the public
@@ -17,23 +18,23 @@ trait AnySource: AudioSource + std::any::Any {}
 impl<T: AudioSource + 'static> AnySource for T {}
 
 struct MixedSource {
-    id: u64,
+    id: SourceId,
     source: Box<dyn AnySource + Send>,
     gain: f32,
     /// The bus this source feeds ([`BusId::MASTER`] by default).
-    bus: BusId,
+    bus: usize,
 }
 
 /// Handle to a bus in a [`Mixer`] — an input group or an FX/return bus. The
-/// master bus is always [`BusId::MASTER`]. The handle's value is the bus's index
-/// in the mixer, so it is stable for the mixer's life.
+/// master bus is always [`BusId::MASTER`]. Other handles belong to the mixer
+/// that created them and are stable for its lifetime.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct BusId(u32);
+pub struct BusId(ScopedId<usize>);
 
 impl BusId {
     /// The always-present master bus. Every source, dry bus output, and FX
     /// return sums here, and the master insert chain is the final stage.
-    pub const MASTER: BusId = BusId(0);
+    pub const MASTER: BusId = BusId(ScopedId::new(0, 0));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -77,7 +78,7 @@ struct Bus {
     /// the document mixer's reverb spread).
     inserts: Option<(EffectChain, EffectChain)>,
     /// Post-fader sends into FX buses, as `(target bus index, level)`.
-    sends: Vec<(u32, f32)>,
+    sends: Vec<(usize, f32)>,
 }
 
 /// A routing stereo mixer of audio sources — instruments, the SFX [`Engine`](super::Engine),
@@ -107,8 +108,9 @@ struct Bus {
 /// assert!(out.iter().any(|s| s.abs() > 0.0));
 /// ```
 pub struct Mixer {
+    owner: usize,
     sources: Vec<MixedSource>,
-    /// `buses[0]` is always the master bus; a bus's index equals its [`BusId`].
+    /// `buses[0]` is always the master bus.
     buses: Vec<Bus>,
     next_id: u64,
     sample_rate: u32,
@@ -139,6 +141,7 @@ impl Mixer {
             sends: Vec::new(),
         };
         Mixer {
+            owner: new_owner(),
             sources: Vec::new(),
             buses: vec![master],
             next_id: 1,
@@ -162,12 +165,8 @@ impl Mixer {
     /// Add a source to a specific bus at unity gain; returns its handle. An
     /// unknown bus falls back to master.
     pub fn add_to(&mut self, bus: BusId, source: impl AudioSource + Send + 'static) -> SourceId {
-        let bus = if (bus.0 as usize) < self.buses.len() {
-            bus
-        } else {
-            BusId::MASTER
-        };
-        let id = self.next_id;
+        let bus = self.bus_index(bus).unwrap_or(0);
+        let id = SourceId(ScopedId::new(self.owner, self.next_id));
         self.next_id += 1;
         self.sources.push(MixedSource {
             id,
@@ -175,7 +174,7 @@ impl Mixer {
             gain: 1.0,
             bus,
         });
-        SourceId(id)
+        id
     }
 
     /// Create an input bus (sources → inserts → master, with optional sends).
@@ -200,8 +199,8 @@ impl Mixer {
         kind: BusKind,
         inserts: Option<(EffectChain, EffectChain)>,
     ) -> BusId {
-        // A bus's id is its index — buses are only ever pushed, never removed.
-        let id = self.buses.len() as u32;
+        // Buses are only ever pushed, so the slot stays valid for this mixer.
+        let id = self.buses.len();
         self.buses.push(Bus {
             name,
             kind,
@@ -209,29 +208,36 @@ impl Mixer {
             inserts,
             sends: Vec::new(),
         });
-        BusId(id)
+        BusId(ScopedId::new(self.owner, id))
+    }
+
+    // Buses live for the mixer's lifetime, so an owned slot stays valid.
+    fn bus_index(&self, bus: BusId) -> Option<usize> {
+        if bus == BusId::MASTER {
+            Some(0)
+        } else {
+            bus.0.slot_in(self.owner)
+        }
     }
 
     /// Look up a bus by name.
     pub fn bus_named(&self, name: &str) -> Option<BusId> {
-        self.buses
-            .iter()
-            .position(|b| b.name == name)
-            .map(|i| BusId(i as u32))
+        self.buses.iter().position(|b| b.name == name).map(|i| {
+            if i == 0 {
+                BusId::MASTER
+            } else {
+                BusId(ScopedId::new(self.owner, i))
+            }
+        })
     }
 
     /// Set (or clear, with an empty list) a bus's insert chain. Works on any bus,
     /// including master. Returns [`MixerError::UnknownBus`] for a foreign/stale
     /// handle (it used to build the chain and silently discard it).
     pub fn set_bus_effects(&mut self, bus: BusId, effects: Vec<Node>) -> Result<(), MixerError> {
-        let inserts = self.build_chain(&effects)?;
-        match self.buses.get_mut(bus.0 as usize) {
-            Some(b) => {
-                b.inserts = inserts;
-                Ok(())
-            }
-            None => Err(MixerError::UnknownBus),
-        }
+        let index = self.bus_index(bus).ok_or(MixerError::UnknownBus)?;
+        self.buses[index].inserts = self.build_chain(&effects)?;
+        Ok(())
     }
 
     /// Set the master insert chain (a convenience for `set_bus_effects(MASTER, …)`).
@@ -242,29 +248,25 @@ impl Mixer {
     /// Set a post-fader send from an input bus into an FX bus. A no-op unless
     /// `from` is an input bus and `to_fx` is an FX bus.
     pub fn set_send(&mut self, from: BusId, to_fx: BusId, level: f32) {
-        let valid = matches!(
-            self.buses.get(from.0 as usize).map(|b| b.kind),
-            Some(BusKind::Input)
-        ) && matches!(
-            self.buses.get(to_fx.0 as usize).map(|b| b.kind),
-            Some(BusKind::Fx)
-        );
-        if !valid {
+        let (Some(from), Some(to_fx)) = (self.bus_index(from), self.bus_index(to_fx)) else {
+            return;
+        };
+        if self.buses[from].kind != BusKind::Input || self.buses[to_fx].kind != BusKind::Fx {
             return;
         }
         let level = level.max(0.0);
-        let bus = &mut self.buses[from.0 as usize];
-        if let Some(s) = bus.sends.iter_mut().find(|s| s.0 == to_fx.0) {
+        let bus = &mut self.buses[from];
+        if let Some(s) = bus.sends.iter_mut().find(|s| s.0 == to_fx) {
             s.1 = level;
         } else {
-            bus.sends.push((to_fx.0, level));
+            bus.sends.push((to_fx, level));
         }
     }
 
     /// Set a bus fader (0 = silent). Applies to the bus's dry output and its sends.
     pub fn set_bus_gain(&mut self, bus: BusId, gain: f32) {
-        if let Some(b) = self.buses.get_mut(bus.0 as usize) {
-            b.gain = gain.max(0.0);
+        if let Some(index) = self.bus_index(bus) {
+            self.buses[index].gain = gain.max(0.0);
         }
     }
 
@@ -283,7 +285,7 @@ impl Mixer {
 
     /// Set a source's gain (no-op for an unknown handle).
     pub fn set_gain(&mut self, id: SourceId, gain: f32) {
-        if let Some(s) = self.sources.iter_mut().find(|s| s.id == id.0) {
+        if let Some(s) = self.sources.iter_mut().find(|s| s.id == id) {
             s.gain = gain.max(0.0);
         }
     }
@@ -291,14 +293,14 @@ impl Mixer {
     /// Mutable access to an added source, downcast to its concrete type — e.g. to
     /// call [`Instrument::note_on`](crate::instrument::Instrument::note_on).
     pub fn get_mut<T: AudioSource + 'static>(&mut self, id: SourceId) -> Option<&mut T> {
-        let s = self.sources.iter_mut().find(|s| s.id == id.0)?;
+        let s = self.sources.iter_mut().find(|s| s.id == id)?;
         let any: &mut dyn std::any::Any = s.source.as_mut();
         any.downcast_mut::<T>()
     }
 
     /// Remove a source.
     pub fn remove(&mut self, id: SourceId) {
-        self.sources.retain(|s| s.id != id.0);
+        self.sources.retain(|s| s.id != id);
     }
 
     /// Number of sources in the mix.
@@ -308,7 +310,7 @@ impl Mixer {
 
     /// Whether `id` still refers to a source in the mix.
     pub fn contains(&self, id: SourceId) -> bool {
-        self.sources.iter().any(|s| s.id == id.0)
+        self.sources.iter().any(|s| s.id == id)
     }
 }
 
@@ -355,7 +357,7 @@ impl AudioSource for Mixer {
         let scr = &mut scratch[..frames * 2];
 
         // 1a. Master-direct sources sum straight into the master accumulator.
-        for s in self.sources.iter_mut().filter(|s| s.bus == BusId::MASTER) {
+        for s in self.sources.iter_mut().filter(|s| s.bus == 0) {
             s.source.fill(scr);
             for f in 0..frames {
                 master_l[f] += scr[f * 2] * s.gain;
@@ -370,8 +372,7 @@ impl AudioSource for Mixer {
             }
             bus_l[..frames].fill(0.0);
             bus_r[..frames].fill(0.0);
-            let bus_id = bi as u32;
-            for s in self.sources.iter_mut().filter(|s| s.bus.0 == bus_id) {
+            for s in self.sources.iter_mut().filter(|s| s.bus == bi) {
                 s.source.fill(scr);
                 for f in 0..frames {
                     bus_l[f] += scr[f * 2] * s.gain;
@@ -389,10 +390,9 @@ impl AudioSource for Mixer {
                 master_r[f] += bus_r[f] * dry;
             }
             for &(target, level) in &self.buses[bi].sends {
-                let k = target as usize;
-                if k < fx_in.len() {
+                if target < fx_in.len() {
                     let g = fader * level;
-                    let (fl, fr) = &mut fx_in[k];
+                    let (fl, fr) = &mut fx_in[target];
                     for f in 0..frames {
                         fl[f] += bus_l[f] * g;
                         fr[f] += bus_r[f] * g;
@@ -410,9 +410,8 @@ impl AudioSource for Mixer {
             if self.buses[bi].kind != BusKind::Fx {
                 continue;
             }
-            let bus_id = bi as u32;
             let (fl, fr) = &mut fx_in[bi];
-            for s in self.sources.iter_mut().filter(|s| s.bus.0 == bus_id) {
+            for s in self.sources.iter_mut().filter(|s| s.bus == bi) {
                 s.source.fill(scr);
                 for f in 0..frames {
                     fl[f] += scr[f * 2] * s.gain;

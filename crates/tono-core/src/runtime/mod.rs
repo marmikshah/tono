@@ -35,6 +35,7 @@
 //! AudioWorklet calls [`AudioSource::fill`] on each 128-frame quantum.
 
 mod engine;
+mod handle;
 mod mixer;
 pub(crate) mod oneshot;
 pub mod performance;
