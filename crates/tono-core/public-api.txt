@@ -3348,6 +3348,8 @@ pub tono_core::runtime::performance::Command::Stinger::gain: f32
 pub tono_core::runtime::performance::Command::Stinger::samples: alloc::sync::Arc<[f32]>
 pub tono_core::runtime::performance::Command::Stop
 pub tono_core::runtime::performance::Command::Swap(alloc::sync::Arc<tono_core::program::Program>)
+impl tono_core::runtime::performance::Command
+pub fn tono_core::runtime::performance::Command::render_stinger(&tono_core::dsl::SoundDoc, u32, f32) -> Self
 impl core::clone::Clone for tono_core::runtime::performance::Command
 pub fn tono_core::runtime::performance::Command::clone(&self) -> tono_core::runtime::performance::Command
 impl core::fmt::Debug for tono_core::runtime::performance::Command
@@ -3371,6 +3373,7 @@ pub struct tono_core::runtime::performance::Performance
 impl tono_core::runtime::performance::Performance
 pub fn tono_core::runtime::performance::Performance::apply_snapshot(&mut self, &tono_core::runtime::performance::PerformanceSnapshot)
 pub fn tono_core::runtime::performance::Performance::clock(&self) -> u64
+pub fn tono_core::runtime::performance::Performance::command_deadline(&mut self, &tono_core::runtime::performance::At) -> core::result::Result<u64, tono_core::runtime::performance::PerformanceError>
 pub fn tono_core::runtime::performance::Performance::master_gain(&self) -> f32
 pub fn tono_core::runtime::performance::Performance::metrics(&self) -> tono_core::runtime::performance::PerformanceMetrics
 pub fn tono_core::runtime::performance::Performance::new(alloc::sync::Arc<tono_core::program::Program>) -> Self
@@ -3456,6 +3459,8 @@ pub tono_core::runtime::Command::Stinger::gain: f32
 pub tono_core::runtime::Command::Stinger::samples: alloc::sync::Arc<[f32]>
 pub tono_core::runtime::Command::Stop
 pub tono_core::runtime::Command::Swap(alloc::sync::Arc<tono_core::program::Program>)
+impl tono_core::runtime::performance::Command
+pub fn tono_core::runtime::performance::Command::render_stinger(&tono_core::dsl::SoundDoc, u32, f32) -> Self
 impl core::clone::Clone for tono_core::runtime::performance::Command
 pub fn tono_core::runtime::performance::Command::clone(&self) -> tono_core::runtime::performance::Command
 impl core::fmt::Debug for tono_core::runtime::performance::Command
@@ -3629,6 +3634,7 @@ pub struct tono_core::runtime::Performance
 impl tono_core::runtime::performance::Performance
 pub fn tono_core::runtime::performance::Performance::apply_snapshot(&mut self, &tono_core::runtime::performance::PerformanceSnapshot)
 pub fn tono_core::runtime::performance::Performance::clock(&self) -> u64
+pub fn tono_core::runtime::performance::Performance::command_deadline(&mut self, &tono_core::runtime::performance::At) -> core::result::Result<u64, tono_core::runtime::performance::PerformanceError>
 pub fn tono_core::runtime::performance::Performance::master_gain(&self) -> f32
 pub fn tono_core::runtime::performance::Performance::metrics(&self) -> tono_core::runtime::performance::PerformanceMetrics
 pub fn tono_core::runtime::performance::Performance::new(alloc::sync::Arc<tono_core::program::Program>) -> Self
