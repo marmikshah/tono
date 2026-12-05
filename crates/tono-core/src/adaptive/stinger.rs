@@ -32,11 +32,10 @@ pub struct Stinger {
 
 impl Stinger {
     /// Render `doc` at `sample_rate`, the rate of the [`AdaptiveMusic`] that
-    /// will play it. A mono document plays on both channels. The same render
+    /// will play it, including its authored stereo treatment. The same render
     /// [`AdaptiveMusic::stinger`] does, so the result is byte-identical.
     pub fn render(doc: &SoundDoc, sample_rate: u32) -> Self {
-        let (left, right) =
-            crate::render::render_product(&doc.at_sample_rate(sample_rate)).into_stereo();
+        let (left, right) = crate::player::render_stereo(&doc.at_sample_rate(sample_rate));
         Stinger::from_stereo(&left, &right)
     }
 

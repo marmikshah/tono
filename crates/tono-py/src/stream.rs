@@ -22,7 +22,7 @@ use std::time::Duration;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
-use tono_core::adaptive::{AdaptiveMusic as CoreAdaptive, LoopBuffer};
+use tono_core::adaptive::{AdaptiveMusic as CoreAdaptive, LoopBuffer, Stinger};
 use tono_core::drumkit::DrumKit as CoreDrumKit;
 use tono_core::dsl::SoundDoc;
 use tono_core::instrument::{Instrument as CoreInstrument, Note};
@@ -376,14 +376,11 @@ impl AdaptiveMusic {
     }
 
     /// Fire a one-shot stinger (SoundDoc JSON) over the bed.
-    fn stinger(&self, doc_json: &str) -> PyResult<()> {
+    fn stinger(&self, py: Python<'_>, doc_json: &str) -> PyResult<()> {
         let doc = parse_doc(doc_json, self.sample_rate)?;
-        // Render OFF the shared pump lock — the pump thread needs it every
-        // 5 ms, and a full offline render under it would starve the ring and
-        // drop audio. stinger_stereo installs the pre-rendered buffers.
-        let (left, right) = tono_core::render::render_product(&doc).into_stereo();
+        let stinger = py.detach(|| Stinger::render(&doc, self.sample_rate));
         if let Some(music) = lock(&self.shared).get_mut::<CoreAdaptive>(self.id) {
-            music.stinger_stereo(left, right);
+            music.play_stinger(&stinger);
         }
         Ok(())
     }
