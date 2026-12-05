@@ -11,6 +11,8 @@ Design decisions live in [docs/adr/](docs/adr/README.md).
 - Program and document hashes now use sorted JSON keys even when a downstream
   crate enables `serde_json/preserve_order`. The existing canonical hashes
   are preserved. Recompile older bundles written with insertion-ordered hashes.
+- Master gain on a `Performance` now applies to stingers and outgoing program
+  audio during a swap, including when the master is muted.
 - `Performance` prepares loop and seek audio on the scheduling thread. Direct
   commands and replay also validate replacement programs, prepare their
   transports, and reserve room for simultaneous stingers before playback.
