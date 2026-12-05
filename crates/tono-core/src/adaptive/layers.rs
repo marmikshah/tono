@@ -64,11 +64,9 @@ impl AdaptiveMusic {
         }
         // No tempo: the first stem's natural length is the grid — render it
         // once and reuse the buffers rather than rendering again for length.
-        let (left, right) =
-            crate::render::render_product(&first_doc.at_sample_rate(self.sample_rate))
-                .into_stereo();
-        let grid = left.len();
-        self.add_layer(LoopBuffer::from_stereo(left, right), *first_fade);
+        let first = LoopBuffer::from_doc_at(first_doc, self.sample_rate);
+        let grid = first.left.len();
+        self.add_layer(first, *first_fade);
         for (doc, fade_in_at) in rest {
             self.add_layer(
                 LoopBuffer::from_doc_len_at(doc, grid, self.sample_rate),

@@ -44,7 +44,7 @@ impl LoopBuffer {
     /// the doc with a `loop` playback so its tail meets its head, or trim it
     /// with [`from_stereo`](Self::from_stereo).)
     pub fn from_doc(doc: &SoundDoc) -> Self {
-        let (left, right) = crate::render::render_product(doc).into_stereo();
+        let (left, right) = crate::player::render_stereo(doc);
         LoopBuffer::from_stereo(left, right)
     }
 
@@ -74,14 +74,10 @@ impl LoopBuffer {
     /// loop grid so their layered cross-fades stay sample-aligned (never drift
     /// phase). See [`AdaptiveMusic::add_stem_set`].
     pub fn from_doc_len(doc: &SoundDoc, frames: usize) -> Self {
-        let (mut left, mut right) = crate::render::render_product(doc).into_stereo();
-        left.resize(frames, 0.0);
-        right.resize(frames, 0.0);
-        LoopBuffer {
-            left,
-            right,
-            pos: 0,
-        }
+        let mut buffer = Self::from_doc(doc);
+        buffer.left.resize(frames, 0.0);
+        buffer.right.resize(frames, 0.0);
+        buffer
     }
 
     /// [`from_doc_len`](Self::from_doc_len) rendered at an explicit
@@ -436,6 +432,51 @@ mod tests {
     }
     fn peak(s: &[f32]) -> f32 {
         s.iter().fold(0.0f32, |m, &x| m.max(x.abs()))
+    }
+
+    #[test]
+    fn adaptive_documents_match_the_finished_stereo_render() {
+        let mut hit = doc(
+            r#"{"name":"hit","sample_rate":44100,"duration":0.04,"root":{"type":"sine","freq":440}}"#,
+        );
+        for stereo in [
+            crate::dsl::Stereo::Mono,
+            crate::dsl::Stereo::Haas { ms: 10.0, pan: 1.0 },
+            crate::dsl::Stereo::Wide { amount: 0.8 },
+        ] {
+            hit.stereo = stereo;
+            let rate = 48_000;
+            let (left, right) = crate::player::render_stereo(&hit.at_sample_rate(rate));
+            let frames = left.len();
+            if !matches!(stereo, crate::dsl::Stereo::Mono) {
+                assert_ne!(left, right);
+            }
+            let expected: Vec<_> = left
+                .into_iter()
+                .zip(right)
+                .flat_map(|(l, r)| [l, r])
+                .collect();
+            let mut out = vec![0.0; expected.len()];
+
+            let mut natural = LoopBuffer::from_doc_at(&hit, rate);
+            natural.fill(&mut out);
+            assert_eq!(out, expected);
+            let mut fixed = LoopBuffer::from_doc_len_at(&hit, frames + 1, rate);
+            fixed.fill(&mut out);
+            assert_eq!(out, expected);
+            let mut pad = [1.0; 2];
+            fixed.fill(&mut pad);
+            assert_eq!(pad, [0.0; 2]);
+
+            let mut bed = AdaptiveMusic::new(rate);
+            assert_eq!(bed.add_stem_set(&[(&hit, 0.0)], 4.0), frames);
+            bed.fill(&mut out);
+            assert_eq!(out, expected);
+            let mut bed = AdaptiveMusic::new(rate);
+            bed.stinger(&hit);
+            bed.fill(&mut out);
+            assert_eq!(out, expected);
+        }
     }
 
     #[test]
