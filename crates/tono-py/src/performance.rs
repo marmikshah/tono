@@ -475,7 +475,13 @@ impl Performance {
     /// audio path. This JSON bridge is the documented way to fire one-shots
     /// until the typed API grows SoundDoc authoring. Returns the sequence id.
     #[pyo3(signature = (doc_json, gain=1.0, at=None))]
-    fn stinger(&self, doc_json: &str, gain: f32, at: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
+    fn stinger(
+        &self,
+        py: Python<'_>,
+        doc_json: &str,
+        gain: f32,
+        at: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<u64> {
         if !gain.is_finite() {
             return Err(PyValueError::new_err(format!(
                 "gain must be finite, got {gain}"
@@ -483,7 +489,13 @@ impl Performance {
         }
         let doc = parse_doc(doc_json, self.sample_rate)?;
         let at = resolve_at(at)?;
-        lock(&self.shared).stinger(&doc, gain, at).map_err(perf_err)
+        let deadline = lock(&self.shared).command_deadline(&at).map_err(perf_err)?;
+        let command = py.detach(|| Command::render_stinger(&doc, self.sample_rate, gain));
+        let mut pump = lock(&self.shared);
+        // A missed deadline fires on the next available frame. Record its actual
+        // onset so a captured take replays the audio that was heard.
+        let frame = deadline.max(pump.clock());
+        pump.schedule(command, At::Frame(frame)).map_err(perf_err)
     }
 
     /// Swap to another program at `at` — the new program crossfades in from

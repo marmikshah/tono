@@ -96,6 +96,22 @@ pub enum Command {
     },
 }
 
+impl Command {
+    /// Render a one-shot into a schedulable command at the performance's sample
+    /// rate. Hosts can do this on a worker while the performance keeps playing.
+    pub fn render_stinger(doc: &SoundDoc, sample_rate: u32, gain: f32) -> Self {
+        let (left, right) = crate::player::render_stereo(&doc.at_sample_rate(sample_rate));
+        let mut samples = Vec::with_capacity(left.len() * 2);
+        for (l, r) in left.into_iter().zip(right) {
+            samples.extend_from_slice(&[l, r]);
+        }
+        Self::Stinger {
+            samples: samples.into(),
+            gain,
+        }
+    }
+}
+
 /// A command pinned to an exact frame with its submission order — the unit
 /// of deterministic replay.
 #[derive(Debug, Clone)]
@@ -404,22 +420,25 @@ impl Performance {
         self.enqueue(command, frame, true)
     }
 
+    /// Pin a command's musical position before preparing it off-thread. A full
+    /// queue rejects the request here. This check does not reserve a slot, so
+    /// [`schedule`](Self::schedule) also checks capacity when the command arrives.
+    pub fn command_deadline(&mut self, at: &At) -> Result<u64, PerformanceError> {
+        let frame = self.resolve(at)?;
+        self.require_queue_room()?;
+        Ok(frame)
+    }
+
     /// Schedule a stinger: render the doc NOW — the fire inside [`fill`](AudioSource::fill)
     /// then only mixes a pre-rendered buffer, so the render path never
     /// renders or allocates at fire time — and fire it at `at` with `gain`.
     pub fn stinger(&mut self, doc: &SoundDoc, gain: f32, at: At) -> Result<u64, PerformanceError> {
-        let frame = self.resolve(&at)?;
-        self.require_queue_room()?;
-        // Stingers render at the program's rate: the runtime's one internal
-        // rate (resampling to the device belongs at the adapter).
-        let (left, right) = crate::player::render_stereo(&doc.at_sample_rate(self.sample_rate));
-        let mut buf = Vec::with_capacity(left.len() * 2);
-        for i in 0..left.len() {
-            buf.push(left[i]);
-            buf.push(right[i]);
-        }
-        let samples: Arc<[f32]> = buf.into();
-        self.enqueue(Command::Stinger { samples, gain }, frame, true)
+        let frame = self.command_deadline(&at)?;
+        self.enqueue(
+            Command::render_stinger(doc, self.sample_rate, gain),
+            frame,
+            true,
+        )
     }
 
     /// Schedule a program swap (crossfaded at `at`). The target must load
@@ -1063,6 +1082,26 @@ mod tests {
             replay.replay(&captured);
             assert_eq!(bits(&fill_all(&mut replay, got.len() / 2, 512)), bits(&got));
         }
+    }
+
+    #[test]
+    fn a_prepared_stinger_rechecks_capacity_after_other_submissions() {
+        let mut p = Performance::new(other_program());
+        let deadline = p.command_deadline(&At::NextBeat).unwrap();
+        let command = Command::render_stinger(&stinger_doc(), p.sample_rate, 0.5);
+        for _ in 0..COMMAND_QUEUE_CAP {
+            p.schedule(Command::Play, At::Frame(deadline)).unwrap();
+        }
+        assert_eq!(
+            p.schedule(command, At::Frame(deadline)),
+            Err(PerformanceError::QueueFull)
+        );
+        assert_eq!(
+            p.command_deadline(&At::NextBeat),
+            Err(PerformanceError::QueueFull)
+        );
+        assert_eq!(p.metrics().commands_dropped, 2);
+        assert_eq!(p.queue_depth(), COMMAND_QUEUE_CAP);
     }
 
     #[test]
