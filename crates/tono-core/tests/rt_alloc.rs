@@ -174,7 +174,8 @@ fn streamed_loop_wraps_and_exits_match_the_bounce_without_allocating() {
         p.fill(block);
     }
     assert_eq!(stop_counting(), 0, "a prepared loop allocated inside fill");
-    for (i, frame) in audio.chunks_exact(2).enumerate() {
+    let (frames, _) = audio.as_chunks::<2>();
+    for (i, &frame) in frames.iter().enumerate() {
         let pos = if i < end {
             i
         } else if i < clear {
@@ -183,7 +184,7 @@ fn streamed_loop_wraps_and_exits_match_the_bounce_without_allocating() {
             start + (clear - end) % span + i - clear
         };
         assert_eq!(
-            [frame[0].to_bits(), frame[1].to_bits()],
+            frame.map(f32::to_bits),
             [left[pos].to_bits(), right[pos].to_bits()],
             "frame {i}"
         );
@@ -245,7 +246,8 @@ fn changing_a_running_loop_and_seeking_keeps_fill_allocation_free() {
     start_counting();
     p.fill(&mut block);
     assert_eq!(stop_counting(), 0);
-    for (i, frame) in block.chunks_exact(2).enumerate() {
+    let (frames, _) = block.as_chunks::<2>();
+    for (i, &frame) in frames.iter().enumerate() {
         let pos = match i {
             0..8 => 137 + i,
             8..16 => bar + i - 8,
@@ -256,7 +258,7 @@ fn changing_a_running_loop_and_seeking_keeps_fill_allocation_free() {
             _ => i - 20,
         };
         assert_eq!(
-            [frame[0].to_bits(), frame[1].to_bits()],
+            frame.map(f32::to_bits),
             [left[pos].to_bits(), right[pos].to_bits()],
             "frame {i}"
         );
