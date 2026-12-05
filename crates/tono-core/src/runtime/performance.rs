@@ -571,16 +571,16 @@ impl Performance {
         // must never shape the ramp (the transport and command frames are
         // already blocking-invariant).
         for i in 0..frames {
-            let g = self.gain.tick();
-            let mut left = self.scratch_l[i] * g;
-            let mut right = self.scratch_r[i] * g;
+            let mut left = self.scratch_l[i];
+            let mut right = self.scratch_r[i];
             if let Some((_, weight)) = &mut self.fade {
                 let w = weight.tick();
                 left += self.scratch_fl[i] * w;
                 right += self.scratch_fr[i] * w;
             }
-            out[i * 2] = left + self.scratch_e[i * 2];
-            out[i * 2 + 1] = right + self.scratch_e[i * 2 + 1];
+            let gain = self.gain.tick();
+            out[i * 2] = (left + self.scratch_e[i * 2]) * gain;
+            out[i * 2 + 1] = (right + self.scratch_e[i * 2 + 1]) * gain;
         }
         // The crossfade is over once its weight has landed on 0.
         if self.fade.as_ref().is_some_and(|(_, w)| w.at_target()) {
@@ -845,6 +845,27 @@ mod tests {
         p.transition_to_section("second", At::Frame(100)).unwrap();
         fill_all(&mut p, 101, 101);
         assert_eq!(p.transport().position_frames(), bar2 as u64 + 1);
+    }
+
+    #[test]
+    fn master_gain_scales_swap_tails_and_stingers() {
+        let program = other_program();
+        let target = demo_program();
+        let mix = |gain| {
+            let mut p = Performance::new(program.clone());
+            p.schedule(Command::Play, At::Immediate).unwrap();
+            p.schedule(Command::SetGain(gain), At::Immediate).unwrap();
+            fill_all(&mut p, GAIN_RAMP_FRAMES as usize + 1, 17);
+            p.swap_to(target.clone(), At::Immediate).unwrap();
+            p.stinger(&stinger_doc(), 1.0, At::Immediate).unwrap();
+            fill_all(&mut p, SWAP_FADE_FRAMES as usize + 64, 17)
+        };
+        let reference = mix(1.0);
+        assert!(reference.iter().any(|&sample| sample != 0.0));
+        for gain in [0.0, 0.25] {
+            let expected: Vec<_> = reference.iter().map(|sample| sample * gain).collect();
+            assert_eq!(mix(gain), expected);
+        }
     }
 
     #[test]
