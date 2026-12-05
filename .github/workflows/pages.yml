@@ -7,6 +7,7 @@ on:
       - "docs/**"
       - "package*.json"
       - "crates/tono-cli/**"
+      - "crates/tono-content/**"
       - "crates/tono-core/**"
       - "crates/tono-web/**"
       - "scripts/*.mjs"
@@ -20,6 +21,7 @@ on:
       - "docs/**"
       - "package*.json"
       - "crates/tono-cli/**"
+      - "crates/tono-content/**"
       - "crates/tono-core/**"
       - "crates/tono-web/**"
       - "scripts/*.mjs"
@@ -42,21 +44,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
       - run: npm ci
-      - uses: dtolnay/rust-toolchain@1.88.0
-        with:
-          targets: wasm32-unknown-unknown
+      - name: Install the browser target for the pinned Rust toolchain
+        run: rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: npm run docs:check
       - run: npm run docs:build
       - run: npm run docs:test
       - run: npm audit --audit-level=moderate
-      - uses: actions/upload-pages-artifact@v4
+      - uses: actions/upload-pages-artifact@v5
         if: github.event_name != 'pull_request'
         with:
           path: docs/.vitepress/dist
@@ -72,4 +73,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
