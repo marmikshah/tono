@@ -44,6 +44,43 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn render_preserves_track_and_bus_stems_with_colliding_names() {
+    let scratch = Scratch::new();
+    fs::write(
+        scratch.0.join("mix.json"),
+        r#"{
+        "name":"mix","duration":0.04,"root":{"type":"tracks",
+        "tracks":[{"node":{"type":"sine","freq":220}},
+                  {"id":"layer_0","mute":true,"node":{"type":"sine","freq":330}},
+                  {"id":"bus_room","node":{"type":"sine","freq":440}}],
+        "buses":[{"id":"room"},{"id":"dry"}]}}"#,
+    )
+    .unwrap();
+    let result = scratch.run(&["render", "mix.json", "--out", "out", "--stems", "stems"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let dir = scratch.0.join("stems");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 5);
+    for (name, audible) in [
+        ("mix_layer_0_2.wav", true),
+        ("mix_layer_0.wav", false),
+        ("mix_bus_room.wav", true),
+        ("mix_bus-room.wav", false),
+        ("mix_bus_dry.wav", false),
+    ] {
+        let mut wav = hound::WavReader::open(dir.join(name)).unwrap();
+        assert_eq!(
+            wav.samples::<i16>().any(|s| s.unwrap() != 0),
+            audible,
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn discovery_lists_all_generatable_starters() {
     let scratch = Scratch::new();
     let output = scratch.run(&["templates"]);
