@@ -24,6 +24,9 @@ From a checkout, use `cargo run --locked -- --help`.
 
 Every rendering command takes `-o DIR` and `--format wav|flac|ogg`.
 
+Stem WAVs use `<name>_<track>.wav` and `<name>_bus_<bus>.wav`. If a track
+already uses the bus filename, the bus uses `<name>_bus-<bus>.wav`.
+
 ## Features
 
 The default build writes WAV and needs no C toolchain or audio backend.
