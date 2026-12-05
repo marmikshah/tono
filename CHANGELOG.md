@@ -6,6 +6,8 @@ Design decisions live in [docs/adr/](docs/adr/README.md).
 
 ## Unreleased
 
+- `Engine::spawn_prepared` refuses voices from a different engine, including
+  when both engines load a patch into the same slot at the same sample rate.
 - Program and document hashes now use sorted JSON keys even when a downstream
   crate enables `serde_json/preserve_order`. The existing canonical hashes
   are preserved. Recompile older bundles written with insertion-ordered hashes.

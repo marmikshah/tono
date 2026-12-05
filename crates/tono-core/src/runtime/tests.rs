@@ -294,6 +294,30 @@ fn a_cloned_prepared_voice_replays_the_same_render() {
 }
 
 #[test]
+fn a_prepared_voice_cannot_take_the_same_patch_slot_in_another_engine() {
+    let mut source = Engine::new(48_000);
+    let original = source.load_patch(&pitch_patch());
+    let mut voice = source.prepare(original).unwrap();
+
+    let mut destination = Engine::new(48_000);
+    let local = destination.load(&two_layer_doc());
+    assert_eq!(original, local);
+    destination.set_max_voices(1);
+    let playing = destination.play_looping(local);
+
+    for render_first in [false, true] {
+        if render_first {
+            voice.render();
+        }
+        let rejected = destination.spawn_prepared(voice.clone(), Spawn::default());
+        assert!(!destination.is_active(rejected));
+        assert_eq!(destination.active(), 1);
+    }
+    destination.fill(&mut [0.0; 2048]);
+    assert!(destination.is_active(playing));
+}
+
+#[test]
 fn a_prepared_voice_respects_its_engine_and_the_cap() {
     let mut other = Engine::new(44_100);
     let p = other.load(&doc(0.5));
