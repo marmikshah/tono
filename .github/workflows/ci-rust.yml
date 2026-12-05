@@ -5,7 +5,7 @@ on:
     inputs:
       toolchain:
         type: string
-        default: "1.88.0"
+        description: Override the toolchain pinned in rust-toolchain.toml
 
 permissions:
   contents: read
@@ -17,10 +17,9 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
-      RUSTUP_TOOLCHAIN: ${{ inputs.toolchain }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - name: Install Linux native dependencies
@@ -29,9 +28,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev
+      - name: Read the pinned Rust toolchain
+        id: pin
+        env:
+          REQUESTED_TOOLCHAIN: ${{ inputs.toolchain }}
+        run: |
+          pinned=$(python -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          echo "channel=$pinned" >> "$GITHUB_OUTPUT"
+          echo "RUSTUP_TOOLCHAIN=${REQUESTED_TOOLCHAIN:-$pinned}" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: ${{ inputs.toolchain }}
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Check release configuration
@@ -66,10 +73,10 @@ jobs:
           python -m pip install maturin
           maturin build --locked --release --out dist -m crates/tono-py/Cargo.toml
           python scripts/wheel_test.py dist
-      - uses: actions/setup-python@v5
-        if: inputs.toolchain == '1.88.0'
+      - uses: actions/setup-python@v7
+        if: env.RUSTUP_TOOLCHAIN == steps.pin.outputs.channel
         with:
           python-version: "3.9"
       - name: Check the minimum supported Python
-        if: inputs.toolchain == '1.88.0'
+        if: env.RUSTUP_TOOLCHAIN == steps.pin.outputs.channel
         run: python scripts/wheel_test.py dist

@@ -6,12 +6,15 @@ updates:
     groups:
       cargo-dependencies:
         patterns: ["*"]
+        # CPAL upgrades can require changes to the native speaker adapter.
+        exclude-patterns: ["cpal"]
   - package-ecosystem: npm
     directory: /
     schedule: { interval: weekly }
     groups:
       npm-dependencies:
         patterns: ["*"]
+        update-types: ["minor", "patch"]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
