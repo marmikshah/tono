@@ -460,16 +460,30 @@ fn wait_for_change(
 }
 
 /// `tono render --stems`: write every track and bus stem as a stereo WAV
-/// (pre-master-chain — they feed an external mixer). Stem ids carry `bus:`
-/// prefixes, sanitized to `bus_` for portable filenames.
+/// (pre-master-chain — they feed an external mixer).
 fn write_stems(doc: &SoundDoc, stem: &str, dir: &Path) -> anyhow::Result<()> {
     let stems = tono_core::render::render_stems(doc).ok_or_else(|| {
         anyhow::anyhow!("--stems needs a tracks document (this one has a single-graph root)")
     })?;
+    let track_ids: std::collections::HashSet<_> = stems
+        .iter()
+        .filter(|s| !s.is_bus)
+        .map(|s| s.id.as_str())
+        .collect();
+    let mut exports = Vec::with_capacity(stems.len());
     for s in &stems {
-        let safe_id = s.id.replace(':', "_");
-        let safe_id = sanitize_stem(&safe_id)?;
-        let path = dir.join(format!("{stem}_{safe_id}.wav"));
+        let legacy = s.id.replace(':', "_");
+        // A '-' cannot occur in a track id. Keep the usual bus filename
+        // whenever a track does not already claim it.
+        let name = if s.is_bus && track_ids.contains(legacy.as_str()) {
+            s.id.replace(':', "-")
+        } else {
+            legacy
+        };
+        let name = sanitize_stem(&name)?;
+        exports.push((s, dir.join(format!("{stem}_{name}.wav"))));
+    }
+    for (s, path) in exports {
         crate::audio::write_wav_stereo(&path, &s.left, &s.right, doc.sample_rate, 16)?;
         println!("{}", path.display());
     }

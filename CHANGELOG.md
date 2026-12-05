@@ -18,6 +18,8 @@ Design decisions live in [docs/adr/](docs/adr/README.md).
 - `Engine::prepare_with_params` accepts initial patch parameters. Python's
   `PatchVoice.trigger(**params)` renders each trigger once, outside the audio
   pump lock, with those values audible from the first sample.
+- `tono render --stems` keeps each track and bus WAV when their portable
+  filenames coincide.
 
 ## 1.12.0 — 2026-10-16
 
