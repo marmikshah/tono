@@ -19,6 +19,9 @@ Design decisions live in [docs/adr/](docs/adr/README.md).
   commands and replay also validate replacement programs, prepare their
   transports, and reserve room for simultaneous stingers before playback.
   A block crossing the end of a Program now stops at its exact final frame.
+- Python `Performance.stinger` renders cues outside the audio pump lock and
+  releases the GIL. A cue that misses its requested beat fires on the next
+  available frame and records that onset for replay.
 - `Engine::prepare_with_params` accepts initial patch parameters. Python's
   `PatchVoice.trigger(**params)` renders each trigger once, outside the audio
   pump lock, with those values audible from the first sample.

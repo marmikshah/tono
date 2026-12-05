@@ -767,6 +767,16 @@ def test_performance_stinger_onset_lands_on_the_beat() -> None:
     assert diff[at : at + 64].max() > 1e-3, "the stinger onset is audible at the beat"
 
 
+def test_performance_late_stinger_records_its_first_playable_frame() -> None:
+    with tono.Performance(performance_program(), headless=True) as p:
+        p.fill(512)
+        p.capture_start()
+        seq = p.stinger(BLIP_DOC, at=tono.at_frame(128))
+        recorded = p.capture_stop()
+        assert [(c["seq"], c["at_frame"]) for c in recorded] == [(seq, 512)]
+        assert np.any(p.fill(256))
+
+
 def test_performance_swap_crossfades_and_counts() -> None:
     def take() -> tuple:
         with tono.Performance(performance_program(), headless=True) as p:
@@ -1021,6 +1031,7 @@ if __name__ == "__main__":
     test_performance_deterministic_and_chunk_invariant()
     test_performance_gain_lands_on_the_frame()
     test_performance_stinger_onset_lands_on_the_beat()
+    test_performance_late_stinger_records_its_first_playable_frame()
     test_performance_swap_crossfades_and_counts()
     test_performance_transition_lands_and_unknown_section_raises()
     test_performance_full_queue_rejects_and_counts()
