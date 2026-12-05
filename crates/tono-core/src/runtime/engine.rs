@@ -1,6 +1,10 @@
 //! The [`Engine`]: patch resources, live instances, polyphony/voice-stealing,
 //! and per-instance parameter re-renders.
 
+mod prepared;
+
+pub use prepared::PreparedVoice;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -76,57 +80,6 @@ pub struct Spawn {
     pub looping: bool,
     /// Importance under a polyphony cap.
     pub priority: Priority,
-}
-
-/// A voice captured from a patch by [`Engine::prepare`], to be rendered off
-/// the engine's lock and handed back to [`Engine::spawn_prepared`].
-///
-/// A real-time host keeps its `Engine` behind a lock the audio callback only
-/// `try_lock`s, so rendering a long one-shot inside [`spawn`](Engine::spawn)
-/// silences the whole output for the length of the render. Splitting the
-/// spawn moves that render out: `prepare` and `spawn_prepared` only copy and
-/// insert, and [`render`](Self::render) runs on any thread. Cloning a rendered
-/// voice shares its audio, so a game can keep one per sound and replay it
-/// without rendering again.
-#[derive(Clone)]
-pub struct PreparedVoice {
-    patch: usize,
-    sample_rate: u32,
-    values: BTreeMap<String, f32>,
-    state: VoiceState,
-}
-
-#[derive(Clone)]
-enum VoiceState {
-    /// The immutable patch can be instantiated after releasing the engine lock.
-    Patch(Arc<Patch>),
-    Rendered(Player),
-}
-
-impl PreparedVoice {
-    /// Render the voice's audio now, if it is not rendered yet. This is the
-    /// O(duration) step; call it wherever a render may block.
-    pub fn render(&mut self) {
-        if let VoiceState::Patch(patch) = &self.state {
-            self.state = VoiceState::Rendered(self.render_patch(patch));
-        }
-    }
-
-    fn render_patch(&self, patch: &Patch) -> Player {
-        let mut doc = Engine::build_doc(patch, &self.values, &BTreeMap::new());
-        doc.sample_rate = self.sample_rate;
-        Player::new(doc)
-    }
-
-    /// Whether [`render`](Self::render) has run.
-    pub fn is_rendered(&self) -> bool {
-        matches!(self.state, VoiceState::Rendered(_))
-    }
-
-    /// The patch this voice plays.
-    pub fn patch(&self) -> PatchId {
-        PatchId(self.patch)
-    }
 }
 
 /// Equal-level stereo balance (unity at centre): `pan` −1 = hard left, +1 = hard
@@ -303,76 +256,6 @@ impl Engine {
             // Engine — return the inert handle rather than panic.
             None => InstanceHandle(0),
         }
-    }
-
-    /// Capture a patch at its default parameters for a later
-    /// [`spawn_prepared`](Self::spawn_prepared), without rendering it. `None`
-    /// if the patch is not loaded in this engine.
-    pub fn prepare(&self, patch: PatchId) -> Option<PreparedVoice> {
-        self.prepare_with_params(patch, &BTreeMap::new())
-    }
-
-    /// Prepare a new voice with its named parameters applied from the first
-    /// sample. Omitted parameters use their patch defaults. Unknown names are
-    /// ignored. Render the returned voice outside the engine lock.
-    pub fn prepare_with_params(
-        &self,
-        patch: PatchId,
-        params: &BTreeMap<String, f32>,
-    ) -> Option<PreparedVoice> {
-        let resource = self.patches.get(patch.0)?;
-        let mut values = resource.defaults();
-        for (name, value) in &mut values {
-            if let Some(initial) = params.get(name) {
-                *value = *initial;
-            }
-        }
-        Some(PreparedVoice {
-            patch: patch.0,
-            sample_rate: self.sample_rate,
-            values,
-            state: VoiceState::Patch(resource.clone()),
-        })
-    }
-
-    /// Spawn a voice from [`prepare`](Self::prepare), rendering it first if
-    /// [`PreparedVoice::render`] has not run. Behaves as [`spawn`](Self::spawn)
-    /// does, including a denial under the voice cap; a voice prepared at
-    /// another sample rate, or for a patch this engine never loaded, returns
-    /// the inert handle.
-    pub fn spawn_prepared(&mut self, voice: PreparedVoice, how: Spawn) -> InstanceHandle {
-        let Spawn { looping, priority } = how;
-        if voice.sample_rate != self.sample_rate || voice.patch >= self.patches.len() {
-            return InstanceHandle(0);
-        }
-        // Enforce the polyphony budget (if any) before adding a voice.
-        if let Some(max) = self.max_voices
-            && !self.make_room(max, priority)
-        {
-            // Outranked by every sounding voice — deny (virtualize to silence).
-            return InstanceHandle(0);
-        }
-        let mut player = match voice.state {
-            VoiceState::Patch(ref patch) => voice.render_patch(patch),
-            VoiceState::Rendered(player) => player,
-        };
-        player.looping = looping;
-        player.play();
-        let id = self.next_id;
-        self.next_id += 1;
-        self.instances.push(Instance {
-            id,
-            patch: voice.patch,
-            values: voice.values,
-            layer_gains: BTreeMap::new(),
-            player,
-            fading_in: None,
-            gain: Ramp::new(1.0),
-            pan: Ramp::new(0.0),
-            stopping: false,
-            priority,
-        });
-        InstanceHandle(id)
     }
 
     /// Make room for a new voice of `priority` under a `max` budget. Returns
