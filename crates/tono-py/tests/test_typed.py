@@ -13,7 +13,9 @@ Run from the repo root after `maturin develop -m crates/tono-py/Cargo.toml`:
 """
 
 import json
+import sys
 import tempfile
+import threading
 import time
 from fractions import Fraction
 from pathlib import Path
@@ -777,6 +779,40 @@ def test_performance_late_stinger_records_its_first_playable_frame() -> None:
         assert np.any(p.fill(256))
 
 
+def test_performance_pump_advances_during_cue_preparation() -> None:
+    cue = json.dumps({
+        "name": "pad", "duration": 16,
+        "root": {"type": "mix", "inputs": [
+            {"type": "super", "freq": hz, "voices": 16, "detune_cents": 18}
+            for hz in (110, 139, 165, 196, 220, 277, 330, 392)
+        ]},
+    })
+    with tono.Performance(performance_program(), headless=True) as p:
+        ready, start = threading.Event(), threading.Event()
+
+        def pump() -> None:
+            ready.set()
+            start.wait()
+            p.fill(512)
+
+        thread = threading.Thread(target=pump)
+        thread.start()
+        ready.wait()
+        p.capture_start()
+        interval = sys.getswitchinterval()
+        try:
+            # Keep this Python thread through the call into Rust. The worker
+            # can advance the clock once the binding releases the GIL and pump.
+            sys.setswitchinterval(30.0)
+            start.set()
+            seq = p.stinger(cue)
+        finally:
+            sys.setswitchinterval(interval)
+            thread.join()
+        recorded = p.capture_stop()
+        assert [(c["seq"], c["at_frame"]) for c in recorded] == [(seq, 512)]
+
+
 def test_performance_swap_crossfades_and_counts() -> None:
     def take() -> tuple:
         with tono.Performance(performance_program(), headless=True) as p:
@@ -1032,6 +1068,7 @@ if __name__ == "__main__":
     test_performance_gain_lands_on_the_frame()
     test_performance_stinger_onset_lands_on_the_beat()
     test_performance_late_stinger_records_its_first_playable_frame()
+    test_performance_pump_advances_during_cue_preparation()
     test_performance_swap_crossfades_and_counts()
     test_performance_transition_lands_and_unknown_section_raises()
     test_performance_full_queue_rejects_and_counts()
