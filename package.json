@@ -14,7 +14,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.20.4",
-    "typescript": "~5.9.3",
+    "typescript": "~7.0.2",
     "vitepress": "2.0.0-alpha.20",
     "vue": "^3.5.41",
     "vue-tsc": "^3.3.11"
