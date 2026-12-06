@@ -3,18 +3,26 @@ updates:
   - package-ecosystem: cargo
     directory: /
     schedule: { interval: weekly }
+    ignore:
+      # These versions reject fixed-rate streams on 44.1 kHz CoreAudio devices.
+      - dependency-name: "cpal"
+        versions: ["=0.18.0", "=0.18.1", "=0.18.2"]
     groups:
       cargo-dependencies:
         patterns: ["*"]
-        # CPAL upgrades can require changes to the native speaker adapter.
-        exclude-patterns: ["cpal"]
   - package-ecosystem: npm
     directory: /
     schedule: { interval: weekly }
+    ignore:
+      # Match the minimum Node runtime that builds and type-checks the docs.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      # vue-tsc uses the JS compiler API that TypeScript 7.0 dropped.
+      - dependency-name: "typescript"
+        versions: ["7.0.x"]
     groups:
       npm-dependencies:
         patterns: ["*"]
-        update-types: ["minor", "patch"]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
