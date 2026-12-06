@@ -53,8 +53,8 @@ jobs:
       - name: Install the browser target for the pinned Rust toolchain
         run: rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: npm run docs:check
       - run: npm run docs:build
+      - run: npm run docs:typecheck
       - run: npm run docs:test
       - run: npm audit --audit-level=moderate
       - uses: actions/upload-pages-artifact@v5

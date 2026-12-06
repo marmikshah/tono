@@ -33,10 +33,8 @@ jobs:
     with:
       toolchain: stable
   platforms:
-    # Byte-identical rendering on every platform is the headline claim; the
-    # Linux gate cannot prove it alone. Core and CLI need no native packages,
-    # so this runs their tests with the pinned toolchain on the other two
-    # desktop platforms and replays the golden corpus by name.
+    # Byte-identical rendering on every platform is the headline claim. The
+    # core and CLI suites include both the golden corpus and equivalence tests.
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !(github.event_name == 'workflow_dispatch' && inputs.bench)
     strategy:
       fail-fast: false
@@ -60,8 +58,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test the core and CLI crates
         run: cargo test --locked -p tono-core -p tono
-      - name: Replay the golden corpus and cross-language hashes
-        run: cargo test --locked -p tono-core --test golden --test equivalence
+      - name: Compile the native speaker path
+        run: cargo check --locked -p tono --features play
   msrv:
     # rust-toolchain.toml pins the same version today, so this is nearly a
     # no-op; it exists to catch a bump of one without the other.
