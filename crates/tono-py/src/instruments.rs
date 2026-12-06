@@ -68,7 +68,7 @@ impl Voice {
     }
 }
 
-fn voice(family: &str, python_name: &str, variant: &str) -> PyResult<Voice> {
+fn voice(family: &str, python_name: &str, default: &str, variant: &str) -> PyResult<Voice> {
     let choices = catalog::CATALOG
         .iter()
         .filter(|entry| entry.family == family);
@@ -77,7 +77,8 @@ fn voice(family: &str, python_name: &str, variant: &str) -> PyResult<Voice> {
             inner: (entry.make)(),
         });
     }
-    let valid: Vec<_> = choices.map(|entry| entry.slug).collect();
+    let mut valid: Vec<_> = choices.map(|entry| entry.slug).collect();
+    valid.sort_by_key(|slug| *slug != default);
     Err(PyValueError::new_err(format!(
         "unknown {python_name} variant {variant:?} — expected one of: {}",
         valid.join(", ")
@@ -91,7 +92,7 @@ macro_rules! instrument_fn {
         #[pyfunction]
         #[pyo3(signature = (variant = $default))]
         fn $name(variant: &str) -> PyResult<Voice> {
-            voice($family, stringify!($name), variant)
+            voice($family, stringify!($name), $default, variant)
         }
     };
 }
