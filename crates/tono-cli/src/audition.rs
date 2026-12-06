@@ -8,8 +8,8 @@
 //! drum kits) as a tiny `Song` compiled to an ordinary `SoundDoc`.
 
 use anyhow::{Error, Result};
+use tono_core::catalog::CATALOG;
 use tono_core::catalog::Voice;
-pub use tono_core::catalog::{CATALOG, CatalogEntry};
 use tono_core::dsl::{SeqWave, SoundDoc};
 use tono_core::dsp;
 use tono_core::instrument::{Instrument, Note};
