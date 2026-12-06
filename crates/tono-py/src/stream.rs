@@ -3,9 +3,9 @@
 //!
 //! Threading (the seam that keeps the audio thread GIL-free):
 //!
-//! * The **audio thread** owns the cpal stream; its callback holds a [`Renderer`]
+//! * The **audio thread** owns the cpal stream; its callback holds a [`Renderer`](tono_core::runtime::Renderer)
 //!   and drains the wait-free sample ring — no lock, no Python, no allocation.
-//! * A **pump thread** (pure Rust) locks the shared [`Pump`] and renders blocks
+//! * A **pump thread** (pure Rust) locks the shared [`Pump`](tono_core::runtime::Pump) and renders blocks
 //!   into the ring, keeping the audio thread fed.
 //! * **Python control** (`note_on`, `set_param`, `set_intensity`, `trigger`)
 //!   locks the *same* `Pump` only briefly to mutate a source via
@@ -13,11 +13,7 @@
 //!   audio thread.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -28,24 +24,10 @@ use tono_core::dsl::SoundDoc;
 use tono_core::instrument::{Instrument as CoreInstrument, Note};
 use tono_core::patch::Patch as CorePatch;
 use tono_core::presets;
-use tono_core::runtime::{
-    Engine as CoreEngine, Mixer, PatchId, Pump, Renderer, SourceId, Spawn, spsc,
-};
+use tono_core::runtime::{Engine as CoreEngine, Mixer, PatchId, SourceId, Spawn, spsc};
 
-/// Ring depth (frames). ~85 ms at 48 kHz — ample underrun headroom.
-pub(crate) const RING_FRAMES: usize = 4096;
-/// How often the pump thread refills the ring.
-pub(crate) const PUMP_TICK: Duration = Duration::from_millis(5);
-
-/// The shared control surface: the whole mix behind one lock, produced into the
-/// ring. Held by the pump thread and every Python control handle.
-type Shared = Arc<Mutex<Pump<Mixer>>>;
-
-/// Lock the shared pump, tolerating a poisoned mutex (a panicked holder leaves
-/// the mix in a valid, if stale, state — never a reason to crash the caller).
-fn lock(shared: &Shared) -> MutexGuard<'_, Pump<Mixer>> {
-    shared.lock().unwrap_or_else(|e| e.into_inner())
-}
+use crate::output::{OutputThreads, RING_FRAMES, lock};
+type Shared = crate::output::Shared<Mixer>;
 
 /// Coerce a Python note argument — an `int` (MIDI 0..=127) or a name string
 /// (`"C4"`, `"F#3"`, `"midi:60"`) — into a [`Note`].
@@ -91,34 +73,6 @@ fn device_sample_rate() -> PyResult<u32> {
     tono_core::speaker::device_sample_rate().map_err(|e| PyRuntimeError::new_err(e.to_string()))
 }
 
-/// Run the output stream on the calling (dedicated) thread, draining
-/// `renderer` in the callback via [`tono_core::speaker::Speaker`] — the one cpal shim
-/// across the native faces (device open, f32 gate, panic containment, channel
-/// spread). The stream is pinned to the engine's `sample_rate` (the ring's
-/// frames are pre-rendered at it). Reports open success/failure back over
-/// `ready`, then keeps the (`!Send`) `Speaker` alive until `stop` is set.
-/// The `Renderer` is lock-free, so the `Speaker`'s uncontended source mutex
-/// costs nothing on the callback.
-pub(crate) fn run_stream(
-    sample_rate: u32,
-    renderer: Renderer,
-    stop: Arc<AtomicBool>,
-    ready: mpsc::Sender<Result<(), String>>,
-) {
-    match tono_core::speaker::Speaker::open_at(renderer, Some(sample_rate)) {
-        Ok(speaker) => {
-            let _ = ready.send(Ok(()));
-            while !stop.load(Ordering::Relaxed) {
-                thread::sleep(Duration::from_millis(50));
-            }
-            drop(speaker);
-        }
-        Err(e) => {
-            let _ = ready.send(Err(e.to_string()));
-        }
-    }
-}
-
 /// A live audio engine that owns an output stream. Load instruments, a drum kit,
 /// SFX patches, and an adaptive-music bed, then drive them from the game loop.
 #[pyclass(module = "tono")]
@@ -127,9 +81,7 @@ struct Engine {
     /// The shared SFX sub-engine inside the mix — patch triggers play here.
     sfx: SourceId,
     sample_rate: u32,
-    stop: Arc<AtomicBool>,
-    audio: Option<JoinHandle<()>>,
-    pump: Option<JoinHandle<()>>,
+    _output: OutputThreads,
 }
 
 #[pymethods]
@@ -155,59 +107,12 @@ impl Engine {
         let sfx = mixer.add(CoreEngine::new(sample_rate));
         let (pump, renderer) = spsc(mixer, RING_FRAMES);
         let shared: Shared = Arc::new(Mutex::new(pump));
-        let stop = Arc::new(AtomicBool::new(false));
-
-        // Audio thread: owns the cpal stream, drains the ring lock-free.
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let audio = {
-            let stop = stop.clone();
-            thread::Builder::new()
-                .name("tono-audio".into())
-                .spawn(move || run_stream(sample_rate, renderer, stop, ready_tx))
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
-        };
-        match ready_rx.recv() {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => {
-                stop.store(true, Ordering::Relaxed);
-                let _ = audio.join();
-                return Err(PyRuntimeError::new_err(e));
-            }
-            Err(_) => return Err(PyRuntimeError::new_err("audio thread exited before start")),
-        }
-
-        // Pump thread: keeps the ring fed off the audio thread.
-        let pump = {
-            let shared = shared.clone();
-            let stop_pump = stop.clone();
-            let spawned = thread::Builder::new()
-                .name("tono-pump".into())
-                .spawn(move || {
-                    while !stop_pump.load(Ordering::Relaxed) {
-                        lock(&shared).pump(RING_FRAMES);
-                        thread::sleep(PUMP_TICK);
-                    }
-                });
-            match spawned {
-                Ok(handle) => handle,
-                Err(e) => {
-                    // The audio thread is already live and playing the stream —
-                    // tear it down so it isn't leaked (parked forever with the
-                    // stream sounding) on this error path.
-                    stop.store(true, Ordering::Relaxed);
-                    let _ = audio.join();
-                    return Err(PyRuntimeError::new_err(e.to_string()));
-                }
-            }
-        };
-
+        let output = OutputThreads::start(shared.clone(), renderer, sample_rate)?;
         Ok(Engine {
             shared,
             sfx,
             sample_rate,
-            stop,
-            audio: Some(audio),
-            pump: Some(pump),
+            _output: output,
         })
     }
 
@@ -267,18 +172,6 @@ impl Engine {
             sfx: self.sfx,
             patch: id,
         })
-    }
-}
-
-impl Drop for Engine {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(h) = self.pump.take() {
-            let _ = h.join();
-        }
-        if let Some(h) = self.audio.take() {
-            let _ = h.join();
-        }
     }
 }
 

@@ -35,6 +35,7 @@ use tono_core::patch::Patch as CorePatch;
 mod convert;
 mod harmony;
 mod instruments;
+mod output;
 mod pattern;
 mod performance;
 mod program;

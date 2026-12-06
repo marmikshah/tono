@@ -11,10 +11,7 @@
 //! `fill` drives the render manually.
 //!
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread::{self, JoinHandle};
+use std::sync::{Arc, Mutex};
 
 use numpy::{IntoPyArray, PyArray2, PyArrayMethods};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
@@ -24,12 +21,13 @@ use pyo3::types::{PyDict, PyList, PyTuple};
 use tono_core::runtime::performance::PerformanceSnapshot;
 use tono_core::runtime::{
     At, AudioSource, Command, Performance as CorePerformance,
-    PerformanceError as CorePerformanceError, Pump, TransportState, spsc,
+    PerformanceError as CorePerformanceError, TransportState, spsc,
 };
 
 use crate::convert::TonoError;
+use crate::output::{OutputThreads, RING_FRAMES, lock};
 use crate::program::Program;
-use crate::stream::{PUMP_TICK, RING_FRAMES, parse_doc, run_stream};
+use crate::stream::parse_doc;
 
 pyo3::create_exception!(
     tono,
@@ -53,18 +51,6 @@ pyo3::create_exception!(
     "An `at` or `transition` named a marker or section the program doesn't \
      have."
 );
-
-/// The shared control surface: the running performance behind one lock,
-/// produced into the ring. Held by the pump thread and every Python control
-/// handle — the same shape as the live Engine's.
-type Shared = Arc<Mutex<Pump<CorePerformance>>>;
-
-/// Lock the shared pump, tolerating a poisoned mutex (a panicked holder leaves
-/// the performance in a valid, if stale, state — never a reason to crash the
-/// caller).
-fn lock(shared: &Shared) -> MutexGuard<'_, Pump<CorePerformance>> {
-    shared.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// Map a core scheduling failure to the Python error surface: a full queue and
 /// an unknown position get their own subclasses (the two failures a host can
@@ -224,11 +210,9 @@ fn resolve_at(at: Option<&Bound<'_, PyAny>>) -> PyResult<At> {
 /// everything else works identically, so tests and CI need no audio device.
 #[pyclass(module = "tono")]
 struct Performance {
-    shared: Shared,
+    shared: crate::output::Shared<CorePerformance>,
     sample_rate: u32,
-    stop: Arc<AtomicBool>,
-    audio: Option<JoinHandle<()>>,
-    pump: Option<JoinHandle<()>>,
+    output: Option<OutputThreads>,
     headless: bool,
 }
 
@@ -238,18 +222,6 @@ impl Performance {
     fn schedule(&self, command: Command, at: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
         let at = resolve_at(at)?;
         lock(&self.shared).schedule(command, at).map_err(perf_err)
-    }
-
-    /// Stop the threads (idempotent — `close` and `Drop` run this same path,
-    /// mirroring the live Engine's teardown).
-    fn shutdown(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(h) = self.pump.take() {
-            let _ = h.join();
-        }
-        if let Some(h) = self.audio.take() {
-            let _ = h.join();
-        }
     }
 }
 
@@ -285,77 +257,22 @@ impl Performance {
         }
 
         let perf = CorePerformance::new(program);
-        let stop = Arc::new(AtomicBool::new(false));
-
-        if headless {
-            // No stream, no pump thread: the core Performance sits behind the
-            // shared lock and `fill` drives it manually. The spsc split is
-            // kept so the control path is identical to live mode's (the
-            // renderer half is dropped; the ring is never used).
-            let (pump, _renderer) = spsc(perf, RING_FRAMES);
-            return Ok(Performance {
-                shared: Arc::new(Mutex::new(pump)),
-                sample_rate: program_rate,
-                stop,
-                audio: None,
-                pump: None,
-                headless: true,
-            });
-        }
-
         let (pump, renderer) = spsc(perf, RING_FRAMES);
-        let shared: Shared = Arc::new(Mutex::new(pump));
-
-        // Audio thread: owns the cpal stream, drains the ring lock-free.
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let audio = {
-            let stop = stop.clone();
-            thread::Builder::new()
-                .name("tono-audio".into())
-                .spawn(move || run_stream(program_rate, renderer, stop, ready_tx))
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
+        let shared = Arc::new(Mutex::new(pump));
+        let output = if headless {
+            None
+        } else {
+            Some(OutputThreads::start(
+                shared.clone(),
+                renderer,
+                program_rate,
+            )?)
         };
-        match ready_rx.recv() {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => {
-                stop.store(true, Ordering::Relaxed);
-                let _ = audio.join();
-                return Err(PyRuntimeError::new_err(e));
-            }
-            Err(_) => return Err(PyRuntimeError::new_err("audio thread exited before start")),
-        }
-
-        // Pump thread: keeps the ring fed off the audio thread.
-        let pump = {
-            let shared = shared.clone();
-            let stop_pump = stop.clone();
-            let spawned = thread::Builder::new()
-                .name("tono-pump".into())
-                .spawn(move || {
-                    while !stop_pump.load(Ordering::Relaxed) {
-                        lock(&shared).pump(RING_FRAMES);
-                        thread::sleep(PUMP_TICK);
-                    }
-                });
-            match spawned {
-                Ok(handle) => handle,
-                Err(e) => {
-                    // The audio thread is already live and playing the stream —
-                    // tear it down so it isn't leaked on this error path.
-                    stop.store(true, Ordering::Relaxed);
-                    let _ = audio.join();
-                    return Err(PyRuntimeError::new_err(e.to_string()));
-                }
-            }
-        };
-
-        Ok(Performance {
+        Ok(Self {
             shared,
             sample_rate: program_rate,
-            stop,
-            audio: Some(audio),
-            pump: Some(pump),
-            headless: false,
+            output,
+            headless,
         })
     }
 
@@ -641,7 +558,7 @@ impl Performance {
     /// Stop the stream and join the threads (idempotent; also run by Drop).
     /// Headless performances have no threads — `close` is a no-op there.
     fn close(&mut self) {
-        self.shutdown();
+        self.output.take();
     }
 
     fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
@@ -650,14 +567,8 @@ impl Performance {
 
     #[pyo3(signature = (*_args))]
     fn __exit__(&mut self, _args: &Bound<'_, PyTuple>) -> bool {
-        self.shutdown();
+        self.close();
         false
-    }
-}
-
-impl Drop for Performance {
-    fn drop(&mut self) {
-        self.shutdown();
     }
 }
 
