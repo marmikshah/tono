@@ -8,6 +8,7 @@ Run from the repo root after `maturin develop -m crates/tono-py/Cargo.toml`:
     python3 crates/tono-py/tests/smoke.py
 """
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -42,11 +43,17 @@ def test_live_classes_exported() -> None:
 
 def test_live_engine_if_device_available() -> None:
     try:
-        engine = tono.Engine(48000)
-    except Exception as exc:  # no output device (headless CI) — not a failure
+        engine = tono.Engine()
+    except RuntimeError as exc:  # no usable default output on headless CI
         print(f"live engine skipped: {exc}")
         return
-    assert engine.sample_rate == 48000
+    # CoreAudio can play a 48 kHz stream on a 44.1 kHz device. Other backends
+    # can require the device rate. A fixed-rate failure on a usable device
+    # should fail this test.
+    requested_rate = 48000 if sys.platform == "darwin" else engine.sample_rate
+    del engine
+    engine = tono.Engine(requested_rate)
+    assert engine.sample_rate == requested_rate
     engine.load_patch((FIXTURES / "parametric-impact.patch.json").read_text()).trigger(
         hardness=0.2, size=0.3
     )
