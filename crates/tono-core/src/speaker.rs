@@ -50,7 +50,7 @@ pub fn device_sample_rate() -> anyhow::Result<u32> {
     let device = host
         .default_output_device()
         .ok_or_else(|| anyhow::anyhow!("no default output device"))?;
-    Ok(device.default_output_config()?.sample_rate().0)
+    Ok(device.default_output_config()?.sample_rate())
 }
 
 /// A live audio output: a stream feeding an [`AudioSource`] until dropped. Drive
@@ -81,9 +81,9 @@ impl<S: AudioSource + Send + 'static> Speaker<S> {
         let sample_format = config.sample_format();
         let mut stream_config: cpal::StreamConfig = config.into();
         if let Some(sr) = sample_rate {
-            stream_config.sample_rate = cpal::SampleRate(sr);
+            stream_config.sample_rate = sr;
         }
-        let sample_rate = stream_config.sample_rate.0;
+        let sample_rate = stream_config.sample_rate;
 
         let source = Arc::new(Mutex::new(source));
         let cb = source.clone();
