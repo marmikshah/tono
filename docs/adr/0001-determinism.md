@@ -32,9 +32,9 @@ with the unknown type named. 1.11.0 removed `wavetable`, `bitcrush`,
 
 ## Consequences
 
-CI checks Linux with pinned and latest Rust. The algorithms avoid platform libm
-differences, but Windows/macOS builds are no longer funded or verified.
-Historical release claims belong to their changelog entries, not current support.
+Each ready pull request runs the core and CLI tests, including the golden corpus,
+on Linux, macOS and Windows with the pinned toolchain. The Linux gate also runs
+with current stable Rust on the weekly schedule.
 
 Useful proofs: `tests/golden.rs`, streaming byte-identity tests,
 `tests/equivalence.rs`, and `tests/soak.rs` in `crates/tono-core`.
