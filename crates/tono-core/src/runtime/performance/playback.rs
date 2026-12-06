@@ -3,10 +3,11 @@
 use std::sync::Arc;
 
 use super::{Program, StreamSource, Transport};
-use crate::dsl::SoundDoc;
 
+#[derive(Clone)]
 pub(super) enum PositionChange {
     Stop,
+    Frame(u64),
     Beat(f64),
     Bar(u32),
     Section(String),
@@ -24,7 +25,9 @@ impl Playback {
         let transport = Transport::for_program(&program);
         let source = match StreamSource::from_doc(&program.doc) {
             Some(stream) => SongSource::Stream {
-                stream: Box::new(stream),
+                cursor: Box::new(stream.fork()),
+                origin: Arc::new(stream),
+                rewind: None,
                 window: None,
             },
             None => {
@@ -43,36 +46,74 @@ impl Playback {
         }
     }
 
-    /// A single loop needs only its region and a cursor ready to resume at its
-    /// end. Arbitrary seeks or competing loop regions share one finite bounce.
-    pub(super) fn prepare(&mut self, change: &PositionChange) {
-        if let PositionChange::Section(name) = change
-            && self.section_frame(name).is_none()
-        {
-            return;
-        }
-        if let PositionChange::Loop(first, last) = *change {
-            let start = self.transport.frame_at_bar(first);
-            let end = self.transport.frame_at_bar(last);
-            if start >= end || end > self.transport.length_frames() {
-                return;
+    /// Describe work using only immutable frame-zero state. The host may keep
+    /// rendering with the current cursor while this work runs.
+    pub(super) fn preparation(&self, change: &PositionChange) -> Option<Preparation> {
+        let SongSource::Stream {
+            origin,
+            window,
+            rewind,
+            ..
+        } = &self.source
+        else {
+            return None;
+        };
+        let kind = match change {
+            PositionChange::Section(name) if self.section_frame(name).is_none() => return None,
+            PositionChange::Stop if window.is_none() && rewind.is_none() => PrepareKind::Rewind,
+            PositionChange::Loop(first, last) => {
+                let start = self.transport.frame_at_bar(*first);
+                let end = self.transport.frame_at_bar(*last);
+                if start >= end || end > self.transport.length_frames() {
+                    return None;
+                }
+                if window.is_none() && rewind.is_none() {
+                    PrepareKind::Loop(start as usize, end as usize)
+                } else {
+                    PrepareKind::Buffer(self.program.doc.frame_count())
+                }
             }
-            if self
-                .source
-                .prepare_loop(&self.program.doc, start as usize, end as usize)
-            {
-                return;
-            }
-        }
-        self.prepare_seek();
+            _ => PrepareKind::Buffer(self.program.doc.frame_count()),
+        };
+        Some(Preparation {
+            origin: origin.clone(),
+            kind,
+        })
     }
 
-    pub(super) fn prepare_seek(&mut self) {
-        if let SongSource::Stream { stream, .. } = &self.source {
-            let mut cursor = stream.restarted(&self.program.doc);
-            let mut samples = StereoBuffer::render(&mut cursor, self.program.doc.frame_count());
-            samples.seek(self.transport.position_frames());
-            self.source = SongSource::Buffer(samples);
+    /// Recheck the selected playback and cache mode after off-thread work.
+    /// A queued swap or another control may have changed either in the meantime.
+    pub(super) fn prepare_position(
+        &mut self,
+        change: &PositionChange,
+        ready: &mut Option<(Preparation, PreparedAudio)>,
+    ) -> Result<(), Preparation> {
+        let Some(need) = self.preparation(change) else {
+            return Ok(());
+        };
+        if ready
+            .as_ref()
+            .is_some_and(|(prepared, _)| prepared.matches(&need))
+        {
+            let (_, audio) = ready.take().expect("the preparation matched");
+            self.install(audio);
+            Ok(())
+        } else {
+            Err(need)
+        }
+    }
+
+    pub(super) fn install(&mut self, audio: PreparedAudio) {
+        let SongSource::Stream { rewind, window, .. } = &mut self.source else {
+            return;
+        };
+        match audio {
+            PreparedAudio::Rewind(cursor) => *rewind = Some(cursor),
+            PreparedAudio::Loop(region) => *window = Some(region),
+            PreparedAudio::Buffer(mut samples) => {
+                samples.seek(self.transport.position_frames());
+                self.source = SongSource::Buffer(samples);
+            }
         }
     }
 
@@ -113,8 +154,15 @@ impl Playback {
         let frame = match change {
             PositionChange::Stop => {
                 self.transport.stop();
+                if let SongSource::Stream { cursor, rewind, .. } = &mut self.source {
+                    // An isolated stop owns a fresh cursor. Overlapping position
+                    // changes can use the finite random-access buffer.
+                    *cursor = rewind.take().expect("a streamed stop was prepared");
+                    return;
+                }
                 0
             }
+            PositionChange::Frame(frame) => frame,
             PositionChange::Beat(beat) => self.transport.frame_at_beat(beat),
             PositionChange::Bar(bar) => self.transport.frame_at_bar(bar),
             PositionChange::Section(name) => {
@@ -179,51 +227,76 @@ pub(super) struct LoopWindow {
 
 pub(super) enum SongSource {
     Stream {
-        stream: Box<StreamSource>,
+        cursor: Box<StreamSource>,
+        origin: Arc<StreamSource>,
+        rewind: Option<Box<StreamSource>>,
         window: Option<LoopWindow>,
     },
     Buffer(StereoBuffer),
 }
 
-impl SongSource {
-    fn prepare_loop(&mut self, doc: &SoundDoc, start: usize, end: usize) -> bool {
-        let Self::Stream { stream, window } = self else {
-            return true;
-        };
-        if window.is_some() {
-            // Another loop can start after the first has cleared and its
-            // continuation has advanced, even if it requests the same bars.
-            return false;
-        }
-        let mut after = Box::new(stream.restarted(doc));
-        let mut left = [0.0; 1024];
-        let mut right = [0.0; 1024];
-        let mut remaining = start;
-        while remaining > 0 {
-            let n = remaining.min(left.len());
-            after.fill_stereo(&mut left[..n], &mut right[..n]);
-            remaining -= n;
-        }
-        let audio = StereoBuffer::render(&mut after, end - start);
-        *window = Some(LoopWindow {
-            start,
-            audio,
-            reading: false,
-            after,
-        });
-        true
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrepareKind {
+    Rewind,
+    Loop(usize, usize),
+    Buffer(usize),
+}
+
+pub(super) struct Preparation {
+    origin: Arc<StreamSource>,
+    kind: PrepareKind,
+}
+
+pub(super) enum PreparedAudio {
+    Rewind(Box<StreamSource>),
+    Loop(LoopWindow),
+    Buffer(StereoBuffer),
+}
+
+impl Preparation {
+    fn matches(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.origin, &other.origin) && self.kind == other.kind
     }
 
+    pub(super) fn run(&self) -> PreparedAudio {
+        let mut cursor = Box::new(self.origin.fork());
+        match self.kind {
+            PrepareKind::Rewind => PreparedAudio::Rewind(cursor),
+            PrepareKind::Buffer(frames) => {
+                PreparedAudio::Buffer(StereoBuffer::render(&mut cursor, frames))
+            }
+            PrepareKind::Loop(start, end) => {
+                let mut left = [0.0; 1024];
+                let mut right = [0.0; 1024];
+                let mut remaining = start;
+                while remaining > 0 {
+                    let n = remaining.min(left.len());
+                    cursor.fill_stereo(&mut left[..n], &mut right[..n]);
+                    remaining -= n;
+                }
+                let audio = StereoBuffer::render(&mut cursor, end - start);
+                PreparedAudio::Loop(LoopWindow {
+                    start,
+                    audio,
+                    reading: false,
+                    after: cursor,
+                })
+            }
+        }
+    }
+}
+
+impl SongSource {
     pub(super) fn fill(&mut self, left: &mut [f32], right: &mut [f32]) {
         match self {
-            Self::Stream { stream, window } => {
+            Self::Stream { cursor, window, .. } => {
                 if let Some(region) = window
                     && region.reading
                 {
                     let n = region.audio.read(left, right);
                     region.after.fill_stereo(&mut left[n..], &mut right[n..]);
                 } else {
-                    stream.fill_stereo(left, right);
+                    cursor.fill_stereo(left, right);
                 }
             }
             Self::Buffer(audio) => {

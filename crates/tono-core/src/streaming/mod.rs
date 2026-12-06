@@ -162,7 +162,9 @@ fn node_blockers(node: &Node, push: &mut impl FnMut(StreamBlocker)) {
     }
 }
 
-/// A stateful, block-by-block renderer for a supported graph.
+/// A stateful, block-by-block renderer for a supported graph. A clone advances
+/// independently from the same sample position and shares immutable sequencer audio.
+#[derive(Clone)]
 pub struct StreamGraph {
     root: Root,
     pos: usize,
@@ -185,6 +187,7 @@ pub struct StreamGraph {
 }
 
 /// The streamed root: a plain mono graph, or a `tracks` mixer.
+#[derive(Clone)]
 enum Root {
     Mono(Src),
     Tracks(Box<tracks::StreamTracks>),
@@ -406,6 +409,7 @@ impl StreamGraph {
 /// carrying delay lines / filter state across blocks. Used for a shared bus
 /// (e.g. an instrument's master reverb/delay, so a tail is one shared
 /// instance rather than one per voice).
+#[derive(Clone)]
 pub struct EffectChain {
     procs: Vec<Proc>,
     pos: usize,

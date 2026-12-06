@@ -2,6 +2,7 @@
 //! the combinators, plus the graph walk that builds them.
 
 use std::f32::consts::TAU;
+use std::sync::Arc;
 
 use super::Ctx;
 use super::proc::{Proc, try_proc};
@@ -11,6 +12,7 @@ use crate::dsp::{Rng, adsr_env, node_path, node_seed};
 use crate::render::{osc, poly_blep, seq_to_signal};
 
 /// Per-color filter state for a noise node.
+#[derive(Clone)]
 pub(super) enum NoiseKind {
     White,
     Pink { b: [f32; 7] },
@@ -20,6 +22,7 @@ pub(super) enum NoiseKind {
 /// A source or combinator node holding its state between blocks. `process`
 /// evaluates the samples `t0..t0 + out.len()` in order; the arithmetic per
 /// sample never depends on how the timeline was cut into blocks.
+#[derive(Clone)]
 pub(super) enum Src {
     /// Exact zeros: a chain with no source stage, or a processor used where a
     /// source belongs.
@@ -90,7 +93,7 @@ pub(super) enum Src {
     /// A seq pre-rendered at build (the exact seq synthesis, structurally
     /// seeded) and read back block by block.
     Seq {
-        buf: Vec<f32>,
+        buf: Arc<Vec<f32>>,
     },
     Mix {
         inputs: Vec<Src>,
@@ -362,7 +365,12 @@ pub(super) fn try_src(node: &Node, ctx: &Ctx, path: u64) -> Option<Src> {
         }
         // The SoundFont sampler is an external stateful voice: bounce-only.
         Node::Seq { wave, .. } if *wave != SeqWave::Sampler || ctx.offline => Src::Seq {
-            buf: seq_to_signal(node, n, ctx.sr, &mut Rng::new(node_seed(path))),
+            buf: Arc::new(seq_to_signal(
+                node,
+                n,
+                ctx.sr,
+                &mut Rng::new(node_seed(path)),
+            )),
         },
         Node::Sine { freq } => Src::Sine {
             phase: 0.0,

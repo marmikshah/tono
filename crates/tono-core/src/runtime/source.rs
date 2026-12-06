@@ -90,7 +90,9 @@ impl StreamSource {
         let stereo = graph.is_stereo();
         // Probe pass: same graph, same bytes — find the peak the offline
         // output stage would have limited against.
-        let mut probe = StreamGraph::try_from_doc(doc)?;
+        // Start the probe from the same graph. Sequenced audio is immutable
+        // and shared, while each cursor advances its own DSP state.
+        let mut probe = graph.clone();
         let mut remaining = doc.frame_count();
         let mut block = [0.0f32; 1024];
         let mut block_r = [0.0f32; 1024];
@@ -133,10 +135,10 @@ impl StreamSource {
         }
     }
 
-    /// A fresh cursor over the same document can reuse its measured peak.
-    pub(super) fn restarted(&self, doc: &SoundDoc) -> Self {
-        let graph = StreamGraph::try_from_doc(doc).expect("the same document was streamable");
-        Self::with_gain(graph, self.gain)
+    /// Fork the frame-zero graph for a Performance control thread. Scratch
+    /// buffers stay private to each cursor.
+    pub(super) fn fork(&self) -> Self {
+        Self::with_gain(self.graph.clone(), self.gain)
     }
 
     pub(super) fn fill_stereo(&mut self, left: &mut [f32], right: &mut [f32]) {

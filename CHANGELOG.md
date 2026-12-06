@@ -6,6 +6,9 @@ Design decisions live in [docs/adr/](docs/adr/README.md).
 
 ## Unreleased
 
+- An ordinary `Performance.stop()` rewinds a stream with a prepared cursor.
+  Python prepares seeks, loops, snapshots and swaps outside the GIL and pump
+  mutex. Rust hosts sharing a pump can use `performance::PerformanceControl`.
 - `tono_core::catalog::CATALOG` lists the voices shared by the CLI and Python.
 - The CLI speaker and Python live audio streams now use CPAL 0.17.
 - Adaptive loops, phase-locked stems and stingers apply a SoundDoc's Haas

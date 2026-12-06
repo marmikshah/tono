@@ -779,7 +779,7 @@ def test_performance_late_stinger_records_its_first_playable_frame() -> None:
         assert np.any(p.fill(256))
 
 
-def test_performance_pump_advances_during_cue_preparation() -> None:
+def test_performance_pump_advances_during_preparation() -> None:
     cue = json.dumps({
         "name": "pad", "duration": 16,
         "root": {"type": "mix", "inputs": [
@@ -787,7 +787,7 @@ def test_performance_pump_advances_during_cue_preparation() -> None:
             for hz in (110, 139, 165, 196, 220, 277, 330, 392)
         ]},
     })
-    with tono.Performance(performance_program(), headless=True) as p:
+    def check(p, schedule) -> None:
         ready, start = threading.Event(), threading.Event()
 
         def pump() -> None:
@@ -805,12 +805,17 @@ def test_performance_pump_advances_during_cue_preparation() -> None:
             # can advance the clock once the binding releases the GIL and pump.
             sys.setswitchinterval(30.0)
             start.set()
-            seq = p.stinger(cue)
+            seq = schedule()
         finally:
             sys.setswitchinterval(interval)
             thread.join()
         recorded = p.capture_stop()
         assert [(c["seq"], c["at_frame"]) for c in recorded] == [(seq, 512)]
+    program = performance_program()
+    for schedule in (lambda p: p.stinger(cue), lambda p: p.seek_bar(1), lambda p: p.swap(program)):
+        with tono.Performance(program, headless=True) as p:
+            check(p, lambda: schedule(p))
+
 
 
 def test_performance_swap_crossfades_and_counts() -> None:
@@ -1068,7 +1073,7 @@ if __name__ == "__main__":
     test_performance_gain_lands_on_the_frame()
     test_performance_stinger_onset_lands_on_the_beat()
     test_performance_late_stinger_records_its_first_playable_frame()
-    test_performance_pump_advances_during_cue_preparation()
+    test_performance_pump_advances_during_preparation()
     test_performance_swap_crossfades_and_counts()
     test_performance_transition_lands_and_unknown_section_raises()
     test_performance_full_queue_rejects_and_counts()

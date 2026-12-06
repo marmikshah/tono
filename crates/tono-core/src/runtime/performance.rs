@@ -12,7 +12,10 @@
 //! buffer — no render, no allocation on the render path.
 //!
 
+mod control;
 mod playback;
+
+pub use control::PerformanceControl;
 
 use playback::{Playback, PositionChange, SongSource};
 use std::sync::Arc;
@@ -331,81 +334,17 @@ impl Performance {
             .unwrap_or(&mut self.active)
     }
 
-    fn prepare_swap(
-        &self,
-        program: Arc<Program>,
-        frame: u64,
-    ) -> Result<QueuedAction, PerformanceError> {
-        program
-            .verify()
-            .map_err(|e| PerformanceError::BadProgram(e.to_string()))?;
-        if program.doc.sample_rate != self.sample_rate {
-            return Err(PerformanceError::BadProgram(format!(
-                "sample rate mismatch — performance is {} Hz, program is {} Hz",
-                self.sample_rate, program.doc.sample_rate
-            )));
-        }
-        let mut next = Playback::new(program);
-        // Inserting an earlier swap changes which program later seeks and loops
-        // will act on, up to the next swap. Their musical positions stay intact.
-        for entry in self.queue.iter().filter(|entry| entry.at > frame) {
-            match &entry.action {
-                QueuedAction::Swap(_) => break,
-                QueuedAction::Position(change) => next.prepare(change),
-                _ => {}
-            }
-        }
-        Ok(QueuedAction::Swap(Box::new(next)))
-    }
-
-    fn enqueue(
-        &mut self,
-        command: Command,
-        frame: u64,
-        record: bool,
-    ) -> Result<u64, PerformanceError> {
-        self.require_queue_room()?;
-        let captured = (record && self.capture.is_some()).then(|| command.clone());
-        let action = match command {
-            Command::Play => QueuedAction::Play,
-            Command::Pause => QueuedAction::Pause,
-            Command::Stop => QueuedAction::Position(PositionChange::Stop),
-            Command::SeekBeat(beat) => QueuedAction::Position(PositionChange::Beat(beat)),
-            Command::SeekBar(bar) => QueuedAction::Position(PositionChange::Bar(bar)),
-            Command::SeekSection(name) => QueuedAction::Position(PositionChange::Section(name)),
-            Command::SetLoopBars(start, end) => {
-                QueuedAction::Position(PositionChange::Loop(start, end))
-            }
-            Command::ClearLoop => QueuedAction::ClearLoop,
-            Command::SetGain(gain) => QueuedAction::Gain(gain),
-            Command::Swap(program) => self.prepare_swap(program, frame)?,
-            Command::Stinger { samples, gain } => {
-                let pending = self
-                    .queue
-                    .iter()
-                    .filter(|c| matches!(c.action, QueuedAction::Stinger(_)))
-                    .count();
-                self.stingers.reserve(pending + 1);
-                QueuedAction::Stinger(OneShot::new(
-                    samples,
-                    gain,
-                    Tween::ms(2.0, self.sample_rate),
-                ))
-            }
-        };
-        if let QueuedAction::Position(change) = &action {
-            self.playback_at(frame).prepare(change);
-        }
+    fn push(&mut self, frame: u64, action: QueuedAction, command: &Command, record: bool) -> u64 {
         let seq = self.queue.push(frame, action);
-        if let (Some(capture), Some(command)) = (&mut self.capture, captured) {
+        if record && let Some(capture) = &mut self.capture {
             capture.push(TimestampedCommand {
                 at_frame: frame,
                 seq,
-                command,
+                command: command.clone(),
             });
         }
         self.metrics.queue_depth_max = self.metrics.queue_depth_max.max(self.queue.len());
-        Ok(seq)
+        seq
     }
 
     /// Schedule a command at `at`. Musical positions resolve to exact frames
@@ -413,11 +352,11 @@ impl Performance {
     /// rejects the command (counted in the metrics).
     ///
     /// On a streamable program, the first loop prepares just its region.
-    /// Seeking, rewinding or requesting another loop can render and cache the
-    /// full stereo program here (eight bytes per frame).
+    /// A stop prepares a frame-zero cursor. Arbitrary seeks and overlapping
+    /// loop/rewind preparations can cache a finite stereo bounce (eight bytes per frame).
+    /// Hosts sharing a pump can use [`PerformanceControl`] to prepare outside its lock.
     pub fn schedule(&mut self, command: Command, at: At) -> Result<u64, PerformanceError> {
-        let frame = self.resolve(&at)?;
-        self.enqueue(command, frame, true)
+        PerformanceControl::direct(self).schedule(command, at)
     }
 
     /// Pin a command's musical position before preparing it off-thread. A full
@@ -434,10 +373,9 @@ impl Performance {
     /// renders or allocates at fire time — and fire it at `at` with `gain`.
     pub fn stinger(&mut self, doc: &SoundDoc, gain: f32, at: At) -> Result<u64, PerformanceError> {
         let frame = self.command_deadline(&at)?;
-        self.enqueue(
+        self.schedule(
             Command::render_stinger(doc, self.sample_rate, gain),
-            frame,
-            true,
+            At::Frame(frame),
         )
     }
 
@@ -454,10 +392,10 @@ impl Performance {
     /// older pending seek (defined interruption behavior). An unknown
     /// section is rejected now — never a silent no-op later.
     pub fn transition_to_section(&mut self, name: &str, at: At) -> Result<u64, PerformanceError> {
-        let frame = self.resolve(&at)?;
-        if self.playback_at(frame).section_frame(name).is_none() {
-            return Err(PerformanceError::UnknownPosition(name.to_string()));
-        }
+        PerformanceControl::direct(self).transition_to_section(name, at)
+    }
+
+    fn cancel_section_transitions(&mut self) {
         // Drop pending section seeks; executed ones are history.
         let replaced: Vec<u64> = self
             .queue
@@ -470,7 +408,6 @@ impl Performance {
         if let Some(capture) = &mut self.capture {
             capture.retain(|c| !replaced.contains(&c.seq));
         }
-        self.enqueue(Command::SeekSection(name.to_string()), frame, true)
     }
 
     /// Start recording scheduled commands for deterministic replay.
@@ -487,9 +424,11 @@ impl Performance {
     /// invalid swap drops that command and increments the dropped-command metric.
     pub fn replay(&mut self, commands: &[TimestampedCommand]) {
         for c in commands {
-            if let Err(PerformanceError::BadProgram(_)) =
-                self.enqueue(c.command.clone(), c.at_frame, false)
-            {
+            if let Err(PerformanceError::BadProgram(_)) = PerformanceControl::direct(self).submit(
+                &c.command,
+                c.at_frame,
+                control::Submission::Replay,
+            ) {
                 // QueueFull is already counted at admission.
                 self.metrics.commands_dropped += 1;
             }
@@ -509,6 +448,10 @@ impl Performance {
 
     /// Restore a snapshot (deterministic: the song source re-seeks).
     pub fn apply_snapshot(&mut self, snapshot: &PerformanceSnapshot) {
+        PerformanceControl::direct(self).apply_snapshot(snapshot);
+    }
+
+    fn restore_snapshot(&mut self, snapshot: &PerformanceSnapshot) {
         self.gain = Ramp::new(snapshot.master_gain);
         if let Some((start, end)) = snapshot.loop_range {
             self.active.transport.set_loop_frames(start, end);
@@ -520,7 +463,6 @@ impl Performance {
             TransportState::Playing => self.active.transport.play(),
             TransportState::Paused => self.active.transport.pause(),
         }
-        self.active.prepare_seek();
         self.active.seek_frame(snapshot.position);
     }
 
@@ -755,6 +697,33 @@ mod tests {
             let got = fill_all(&mut p, expected.len() / 2, block);
             assert_eq!(bits(&got), bits(&expected), "block size {block} diverged");
         }
+    }
+
+    #[test]
+    fn a_prepared_position_is_rechecked_against_an_intervening_swap() {
+        let target = other_program();
+        let mut p = Performance::new(demo_program());
+        let stop = PositionChange::Stop;
+        let job = p.playback_at(16).preparation(&stop).unwrap();
+        let audio = job.run();
+        // A different control thread inserts a replacement before the stop.
+        p.swap_to(target.clone(), At::Frame(8)).unwrap();
+        let new_job = p
+            .playback_at(16)
+            .prepare_position(&stop, &mut Some((job, audio)))
+            .unwrap_err();
+        // The replacement has its own restart state and stays streamed.
+        let audio = new_job.run();
+        assert!(
+            p.playback_at(16)
+                .prepare_position(&stop, &mut Some((new_job, audio)))
+                .is_ok()
+        );
+        assert!(matches!(
+            p.playback_at(16).source,
+            SongSource::Stream { .. }
+        ));
+        assert!(Arc::ptr_eq(&p.playback_at(16).program, &target));
     }
 
     #[test]
