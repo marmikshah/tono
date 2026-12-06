@@ -14,5 +14,5 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # Browser synthesis uses the same DSP as native Tono without image analysis or
 # SoundFont filesystem loading. No generated JavaScript bindings are required.
-tono-core = { path = "../tono-core", default-features = false }
+tono-core = { workspace = true }
 serde_json = { workspace = true }
