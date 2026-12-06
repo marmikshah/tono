@@ -6,6 +6,7 @@ Design decisions live in [docs/adr/](docs/adr/README.md).
 
 ## Unreleased
 
+- `tono_core::catalog::CATALOG` lists the voices shared by the CLI and Python.
 - The CLI speaker and Python live audio streams now use CPAL 0.17.
 - Adaptive loops, phase-locked stems and stingers apply a SoundDoc's Haas
   delay or stereo widening just as the offline player does.

@@ -68,130 +68,99 @@ impl Voice {
     }
 }
 
-/// Reject an unknown instrument variant, naming the valid ones.
-fn unknown_variant(family: &str, variant: &str, valid: &[&str]) -> PyErr {
-    PyValueError::new_err(format!(
-        "unknown {family} variant {variant:?} — expected one of: {}",
+fn voice(family: &str, python_name: &str, variant: &str) -> PyResult<Voice> {
+    let choices = catalog::CATALOG
+        .iter()
+        .filter(|entry| entry.family == family);
+    if let Some(entry) = choices.clone().find(|entry| entry.slug == variant) {
+        return Ok(Voice {
+            inner: (entry.make)(),
+        });
+    }
+    let valid: Vec<_> = choices.map(|entry| entry.slug).collect();
+    Err(PyValueError::new_err(format!(
+        "unknown {python_name} variant {variant:?} — expected one of: {}",
         valid.join(", ")
-    ))
+    )))
 }
 
-/// One `tono.instruments` family function: variant slug → catalog constructor
-/// (the same slugs the `tono catalog` CLI lists). `$default` is a `tt` rather
-/// than a `literal` so PyO3 sees the bare string and renders it in the
-/// function's `__text_signature__` (a `literal` fragment arrives wrapped in an
-/// invisible group, which PyO3 prints as `...`).
+// A token tree preserves the literal default in PyO3's __text_signature__.
 macro_rules! instrument_fn {
-    ($name:ident, $doc:literal, $family:literal, $default:tt, $($slug:literal => $ctor:path),+ $(,)?) => {
+    ($name:ident, $family:literal, $default:tt, $doc:literal) => {
         #[doc = $doc]
         #[pyfunction]
         #[pyo3(signature = (variant = $default))]
         fn $name(variant: &str) -> PyResult<Voice> {
-            let inner = match variant {
-                $($slug => $ctor(),)+
-                other => return Err(unknown_variant($family, other, &[$($slug),+])),
-            };
-            Ok(Voice { inner })
+            voice($family, stringify!($name), variant)
         }
     };
 }
 
 instrument_fn!(
     piano,
-    "A piano voice — variants: grand (default), bright, mellow, felt, upright, honky-tonk.",
     "piano",
     "grand",
-    "grand" => catalog::GrandPiano::grand,
-    "bright" => catalog::GrandPiano::bright,
-    "mellow" => catalog::GrandPiano::mellow,
-    "felt" => catalog::GrandPiano::felt,
-    "upright" => catalog::GrandPiano::upright,
-    "honky-tonk" => catalog::GrandPiano::honky_tonk,
+    "A piano voice — variants: grand (default), bright, mellow, felt, upright, honky-tonk."
 );
 instrument_fn!(
     electric_piano,
-    "An electric piano voice — variants: rhodes (default), wurli, dx.",
-    "electric_piano",
+    "epiano",
     "rhodes",
-    "rhodes" => catalog::ElectricPiano::rhodes,
-    "wurli" => catalog::ElectricPiano::wurli,
-    "dx" => catalog::ElectricPiano::dx,
+    "An electric piano voice — variants: rhodes (default), wurli, dx."
 );
 instrument_fn!(
     organ,
-    "An organ voice — variants: tonewheel (default), rock.",
     "organ",
     "tonewheel",
-    "tonewheel" => catalog::Organ::tonewheel,
-    "rock" => catalog::Organ::rock,
+    "An organ voice — variants: tonewheel (default), rock."
 );
 instrument_fn!(
     strings,
-    "A string ensemble voice — variants: warm (default), ensemble.",
     "strings",
     "warm",
-    "warm" => catalog::Strings::warm,
-    "ensemble" => catalog::Strings::ensemble,
+    "A string ensemble voice — variants: warm (default), ensemble."
 );
 instrument_fn!(
     bass,
-    "A bass voice — variants: finger (default), pick, sub, synth.",
     "bass",
     "finger",
-    "finger" => catalog::Bass::finger,
-    "pick" => catalog::Bass::pick,
-    "sub" => catalog::Bass::sub,
-    "synth" => catalog::Bass::synth,
+    "A bass voice — variants: finger (default), pick, sub, synth."
 );
 instrument_fn!(
     guitar,
-    "A guitar voice — variants: nylon (default), steel, electric.",
     "guitar",
     "nylon",
-    "nylon" => catalog::Guitar::nylon,
-    "steel" => catalog::Guitar::steel,
-    "electric" => catalog::Guitar::electric,
+    "A guitar voice — variants: nylon (default), steel, electric."
 );
 instrument_fn!(
     drums,
-    "A General MIDI drum kit — variants: acoustic (default), classic, electronic, tr808.",
     "drums",
     "acoustic",
-    "acoustic" => catalog::Drums::acoustic,
-    "classic" => catalog::Drums::classic,
-    "electronic" => catalog::Drums::electronic,
-    "tr808" => catalog::Drums::tr808,
+    "A General MIDI drum kit — variants: acoustic (default), classic, electronic, tr808."
 );
 instrument_fn!(
     brass,
-    "A brass voice — variants: section (default), stab.",
     "brass",
     "section",
-    "section" => catalog::Brass::section,
-    "stab" => catalog::Brass::stab,
+    "A brass voice — variants: section (default), stab."
 );
 instrument_fn!(
     flute,
-    "A flute voice — variants: concert (default).",
     "flute",
     "concert",
-    "concert" => catalog::Flute::concert,
+    "A flute voice — variants: concert (default)."
 );
 instrument_fn!(
     mallets,
-    "A mallets voice — variants: marimba (default), vibraphone, glockenspiel.",
     "mallets",
     "marimba",
-    "marimba" => catalog::Mallets::marimba,
-    "vibraphone" => catalog::Mallets::vibraphone,
-    "glockenspiel" => catalog::Mallets::glockenspiel,
+    "A mallets voice — variants: marimba (default), vibraphone, glockenspiel."
 );
 instrument_fn!(
     bells,
-    "A bells voice — variants: tubular (default).",
     "bells",
     "tubular",
-    "tubular" => catalog::Bells::tubular,
+    "A bells voice — variants: tubular (default)."
 );
 
 /// Register `Voice` and the `instruments` submodule.

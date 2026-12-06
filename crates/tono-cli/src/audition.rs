@@ -8,10 +8,8 @@
 //! drum kits) as a tiny `Song` compiled to an ordinary `SoundDoc`.
 
 use anyhow::{Error, Result};
-use tono_core::catalog::{
-    Bass, Bells, Brass, Drums, ElectricPiano, Flute, GrandPiano, Guitar, Mallets, Organ, Strings,
-    Voice,
-};
+use tono_core::catalog::Voice;
+pub use tono_core::catalog::{CATALOG, CatalogEntry};
 use tono_core::dsl::{SeqWave, SoundDoc};
 use tono_core::dsp;
 use tono_core::instrument::{Instrument, Note};
@@ -88,176 +86,6 @@ fn fill(source: &mut impl AudioSource, frames: usize, left: &mut Vec<f32>, right
     }
 }
 
-/// One catalog voice: the family it lists under, its CLI slug, its builder.
-pub struct CatalogEntry {
-    /// Family grouping for the listing (`piano`, `bass`, …).
-    pub family: &'static str,
-    /// The CLI name (`grand`, `tr808`, …).
-    pub slug: &'static str,
-    /// The catalog constructor.
-    pub make: fn() -> Voice,
-}
-
-/// Every catalog voice, grouped by family. Keep in sync with `catalog.rs`
-/// (the count test below pins it).
-pub static CATALOG: &[CatalogEntry] = &[
-    CatalogEntry {
-        family: "piano",
-        slug: "grand",
-        make: GrandPiano::grand,
-    },
-    CatalogEntry {
-        family: "piano",
-        slug: "bright",
-        make: GrandPiano::bright,
-    },
-    CatalogEntry {
-        family: "piano",
-        slug: "mellow",
-        make: GrandPiano::mellow,
-    },
-    CatalogEntry {
-        family: "piano",
-        slug: "felt",
-        make: GrandPiano::felt,
-    },
-    CatalogEntry {
-        family: "piano",
-        slug: "upright",
-        make: GrandPiano::upright,
-    },
-    CatalogEntry {
-        family: "piano",
-        slug: "honky-tonk",
-        make: GrandPiano::honky_tonk,
-    },
-    CatalogEntry {
-        family: "epiano",
-        slug: "rhodes",
-        make: ElectricPiano::rhodes,
-    },
-    CatalogEntry {
-        family: "epiano",
-        slug: "wurli",
-        make: ElectricPiano::wurli,
-    },
-    CatalogEntry {
-        family: "epiano",
-        slug: "dx",
-        make: ElectricPiano::dx,
-    },
-    CatalogEntry {
-        family: "organ",
-        slug: "tonewheel",
-        make: Organ::tonewheel,
-    },
-    CatalogEntry {
-        family: "organ",
-        slug: "rock",
-        make: Organ::rock,
-    },
-    CatalogEntry {
-        family: "strings",
-        slug: "ensemble",
-        make: Strings::ensemble,
-    },
-    CatalogEntry {
-        family: "strings",
-        slug: "warm",
-        make: Strings::warm,
-    },
-    CatalogEntry {
-        family: "brass",
-        slug: "section",
-        make: Brass::section,
-    },
-    CatalogEntry {
-        family: "brass",
-        slug: "stab",
-        make: Brass::stab,
-    },
-    CatalogEntry {
-        family: "flute",
-        slug: "concert",
-        make: Flute::concert,
-    },
-    CatalogEntry {
-        family: "bass",
-        slug: "finger",
-        make: Bass::finger,
-    },
-    CatalogEntry {
-        family: "bass",
-        slug: "pick",
-        make: Bass::pick,
-    },
-    CatalogEntry {
-        family: "bass",
-        slug: "sub",
-        make: Bass::sub,
-    },
-    CatalogEntry {
-        family: "bass",
-        slug: "synth",
-        make: Bass::synth,
-    },
-    CatalogEntry {
-        family: "guitar",
-        slug: "nylon",
-        make: Guitar::nylon,
-    },
-    CatalogEntry {
-        family: "guitar",
-        slug: "steel",
-        make: Guitar::steel,
-    },
-    CatalogEntry {
-        family: "guitar",
-        slug: "electric",
-        make: Guitar::electric,
-    },
-    CatalogEntry {
-        family: "mallets",
-        slug: "marimba",
-        make: Mallets::marimba,
-    },
-    CatalogEntry {
-        family: "mallets",
-        slug: "vibraphone",
-        make: Mallets::vibraphone,
-    },
-    CatalogEntry {
-        family: "mallets",
-        slug: "glockenspiel",
-        make: Mallets::glockenspiel,
-    },
-    CatalogEntry {
-        family: "bells",
-        slug: "tubular",
-        make: Bells::tubular,
-    },
-    CatalogEntry {
-        family: "drums",
-        slug: "acoustic",
-        make: Drums::acoustic,
-    },
-    CatalogEntry {
-        family: "drums",
-        slug: "classic",
-        make: Drums::classic,
-    },
-    CatalogEntry {
-        family: "drums",
-        slug: "electronic",
-        make: Drums::electronic,
-    },
-    CatalogEntry {
-        family: "drums",
-        slug: "tr808",
-        make: Drums::tr808,
-    },
-];
-
 /// The printable catalog: voices grouped by family.
 pub fn catalog_list() -> String {
     let mut out = String::new();
@@ -303,6 +131,7 @@ pub fn voice_demo_doc(voice: &Voice) -> Result<SoundDoc> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tono_core::catalog::{Drums, GrandPiano};
     use tono_core::render;
 
     #[test]

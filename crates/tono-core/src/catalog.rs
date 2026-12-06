@@ -796,48 +796,67 @@ fn drum_kit(name: &str, style: KitStyle) -> Voice {
     }
 }
 
+/// A factory voice as listed by the CLI and Python instrument families.
+pub struct CatalogEntry {
+    /// Family used to group voices in the catalog.
+    pub family: &'static str,
+    /// Stable voice name accepted by the CLI and as a Python variant.
+    pub slug: &'static str,
+    /// Construct a fresh voice with the factory settings.
+    pub make: fn() -> Voice,
+}
+
+const fn entry(family: &'static str, slug: &'static str, make: fn() -> Voice) -> CatalogEntry {
+    CatalogEntry { family, slug, make }
+}
+
+/// Factory voices in listing order, grouped by family.
+pub static CATALOG: &[CatalogEntry] = &[
+    entry("piano", "grand", GrandPiano::grand),
+    entry("piano", "bright", GrandPiano::bright),
+    entry("piano", "mellow", GrandPiano::mellow),
+    entry("piano", "felt", GrandPiano::felt),
+    entry("piano", "upright", GrandPiano::upright),
+    entry("piano", "honky-tonk", GrandPiano::honky_tonk),
+    entry("epiano", "rhodes", ElectricPiano::rhodes),
+    entry("epiano", "wurli", ElectricPiano::wurli),
+    entry("epiano", "dx", ElectricPiano::dx),
+    entry("organ", "tonewheel", Organ::tonewheel),
+    entry("organ", "rock", Organ::rock),
+    entry("strings", "ensemble", Strings::ensemble),
+    entry("strings", "warm", Strings::warm),
+    entry("brass", "section", Brass::section),
+    entry("brass", "stab", Brass::stab),
+    entry("flute", "concert", Flute::concert),
+    entry("bass", "finger", Bass::finger),
+    entry("bass", "pick", Bass::pick),
+    entry("bass", "sub", Bass::sub),
+    entry("bass", "synth", Bass::synth),
+    entry("guitar", "nylon", Guitar::nylon),
+    entry("guitar", "steel", Guitar::steel),
+    entry("guitar", "electric", Guitar::electric),
+    entry("mallets", "marimba", Mallets::marimba),
+    entry("mallets", "vibraphone", Mallets::vibraphone),
+    entry("mallets", "glockenspiel", Mallets::glockenspiel),
+    entry("bells", "tubular", Bells::tubular),
+    entry("drums", "acoustic", Drums::acoustic),
+    entry("drums", "classic", Drums::classic),
+    entry("drums", "electronic", Drums::electronic),
+    entry("drums", "tr808", Drums::tr808),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn every_constructor_builds_a_distinct_named_instrument() {
-        let all = [
-            GrandPiano::grand(),
-            GrandPiano::bright(),
-            GrandPiano::mellow(),
-            GrandPiano::felt(),
-            GrandPiano::upright(),
-            GrandPiano::honky_tonk(),
-            ElectricPiano::rhodes(),
-            ElectricPiano::wurli(),
-            ElectricPiano::dx(),
-            Organ::tonewheel(),
-            Organ::rock(),
-            Strings::ensemble(),
-            Strings::warm(),
-            Brass::section(),
-            Brass::stab(),
-            Flute::concert(),
-            Bass::finger(),
-            Bass::pick(),
-            Bass::sub(),
-            Bass::synth(),
-            Guitar::nylon(),
-            Guitar::steel(),
-            Guitar::electric(),
-            Mallets::marimba(),
-            Mallets::vibraphone(),
-            Mallets::glockenspiel(),
-            Bells::tubular(),
-            Drums::acoustic(),
-            Drums::classic(),
-            Drums::electronic(),
-            Drums::tr808(),
-        ];
-        for i in &all {
-            assert!(!i.name.is_empty());
-            assert!(i.gain > 0.0);
+        let mut slugs = std::collections::HashSet::new();
+        for entry in CATALOG {
+            assert!(slugs.insert(entry.slug), "duplicate slug {}", entry.slug);
+            let voice = (entry.make)();
+            assert!(!voice.name.is_empty());
+            assert!(voice.gain > 0.0);
         }
     }
 
