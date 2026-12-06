@@ -11,6 +11,7 @@ use crate::dsp;
 use crate::render::{FilterKind, biquad_coeffs, drive_antideriv, drive_curve};
 
 /// One resonator of a [`Proc::Modal`] bank: constant LTI coeffs + 2-pole state.
+#[derive(Clone)]
 pub(super) struct ModalMode {
     a1: f32,
     a2: f32,
@@ -21,6 +22,7 @@ pub(super) struct ModalMode {
 
 /// A processor holding its state between blocks. `process` transforms the
 /// samples at `t0..t0 + buf.len()` in place.
+#[derive(Clone)]
 pub(super) enum Proc {
     Gain(Val),
     Biquad {

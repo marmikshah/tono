@@ -153,6 +153,25 @@ fn performance_fill_is_allocation_free_after_warmup() {
 }
 
 #[test]
+fn prepared_stops_restart_the_same_samples_without_allocating_in_fill() {
+    let mut perf = Performance::new(program());
+    let mut first = [0.0; 1024];
+    perf.schedule(Command::Play, At::Immediate).unwrap();
+    perf.fill(&mut first);
+    assert!(first.iter().any(|&sample| sample != 0.0));
+
+    for _ in 0..3 {
+        perf.schedule(Command::Stop, At::Immediate).unwrap();
+        perf.schedule(Command::Play, At::Immediate).unwrap();
+        let mut restarted = [0.0; 1024];
+        start_counting();
+        perf.fill(&mut restarted);
+        assert_eq!(stop_counting(), 0, "rewinding allocated in fill");
+        assert_eq!(restarted.map(f32::to_bits), first.map(f32::to_bits));
+    }
+}
+
+#[test]
 fn streamed_loop_wraps_and_exits_match_the_bounce_without_allocating() {
     let program = program();
     let (left, right) = program.render_stereo();

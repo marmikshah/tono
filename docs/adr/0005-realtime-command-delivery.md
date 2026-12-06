@@ -29,17 +29,17 @@ Direct scheduling and replay share command preparation. Each queued swap owns
 its verified, sample-rate-matched Program, transport, and source. A queued
 stinger reserves its place among the active voices at submission time.
 
-Python pins a stinger's requested frame before rendering its audio. The pump
-can advance while the calling thread renders outside the pump mutex and Python
-GIL. At submission the queue checks capacity again. A missed deadline fires at
-the current render frame, which is also the frame recorded for replay.
+Python pins each command's deadline before preparation. The calling thread
+releases the GIL and the pump mutex while building a replacement Program,
+rendering a stinger or preparing a position change. Before admitting the command,
+the controller rechecks queue capacity and which Program will play at that frame.
+A missed deadline is recorded at the next available render frame for replay.
 
-For a streamable Program, forward playback reads the graph. Scheduling a bar
-loop renders the loop region and keeps a stream positioned at its end. Wraps rewind the
-cached audio. Clearing the loop finishes the current pass and resumes that
-stream. General seeks, rewinds, snapshot restores, or another valid loop
-request use one finite stereo buffer per affected Program. The full buffer
-costs eight bytes per frame and is prepared outside `fill`.
+For a streamable Program, forward playback reads the graph. Stopping prepares
+a frame-zero cursor that shares the sequencer's immutable samples. A single bar
+loop caches its region and a cursor at the end so clearing the loop can resume
+streaming. General seeks, snapshot restores and overlapping preparations for
+loops or stops use one finite stereo buffer (eight bytes per frame).
 
 A host that keeps an `Engine` or `AdaptiveMusic` behind a lock the callback
 only `try_lock`s renders outside that lock: `Engine::prepare` and

@@ -18,7 +18,7 @@ use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
-use tono_core::runtime::performance::PerformanceSnapshot;
+use tono_core::runtime::performance::{PerformanceControl, PerformanceSnapshot};
 use tono_core::runtime::{
     At, AudioSource, Command, Performance as CorePerformance,
     PerformanceError as CorePerformanceError, TransportState, spsc,
@@ -217,11 +217,15 @@ struct Performance {
 }
 
 impl Performance {
-    /// The one scheduling path every control method takes: resolve `at`, a
-    /// brief lock, schedule, map the error.
-    fn schedule(&self, command: Command, at: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
+    fn schedule(
+        &self,
+        py: Python<'_>,
+        command: Command,
+        at: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<u64> {
         let at = resolve_at(at)?;
-        lock(&self.shared).schedule(command, at).map_err(perf_err)
+        py.detach(|| PerformanceControl::new(&self.shared).schedule(command, at))
+            .map_err(perf_err)
     }
 }
 
@@ -234,6 +238,7 @@ impl Performance {
     #[new]
     #[pyo3(signature = (program, sample_rate=None, headless=false))]
     fn new(
+        py: Python<'_>,
         program: PyRef<'_, Program>,
         sample_rate: Option<u32>,
         headless: bool,
@@ -256,7 +261,7 @@ impl Performance {
             _ => {}
         }
 
-        let perf = CorePerformance::new(program);
+        let perf = py.detach(|| CorePerformance::new(program));
         let (pump, renderer) = spsc(perf, RING_FRAMES);
         let shared = Arc::new(Mutex::new(pump));
         let output = if headless {
@@ -316,62 +321,68 @@ impl Performance {
 
     /// Start or resume playback. Returns the scheduled command's sequence id.
     #[pyo3(signature = (at=None))]
-    fn play(&self, at: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
-        self.schedule(Command::Play, at)
+    fn play(&self, py: Python<'_>, at: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
+        self.schedule(py, Command::Play, at)
     }
 
     /// Hold the transport (position kept). Returns the sequence id.
     #[pyo3(signature = (at=None))]
-    fn pause(&self, at: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
-        self.schedule(Command::Pause, at)
+    fn pause(&self, py: Python<'_>, at: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
+        self.schedule(py, Command::Pause, at)
     }
 
     /// Stop and rewind to the start. Returns the sequence id.
     #[pyo3(signature = (at=None))]
-    fn stop(&self, at: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
-        self.schedule(Command::Stop, at)
+    fn stop(&self, py: Python<'_>, at: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
+        self.schedule(py, Command::Stop, at)
     }
 
     /// Seek to `beat` (the song source follows, deterministically). Returns
     /// the sequence id.
     #[pyo3(signature = (beat, at=None))]
-    fn seek_beat(&self, beat: f64, at: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
+    fn seek_beat(&self, py: Python<'_>, beat: f64, at: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
         if !beat.is_finite() {
             return Err(PyValueError::new_err(format!(
                 "beat must be finite, got {beat}"
             )));
         }
-        self.schedule(Command::SeekBeat(beat), at)
+        self.schedule(py, Command::SeekBeat(beat), at)
     }
 
     /// Seek to `bar`. Returns the sequence id.
     #[pyo3(signature = (bar, at=None))]
-    fn seek_bar(&self, bar: u32, at: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
-        self.schedule(Command::SeekBar(bar), at)
+    fn seek_bar(&self, py: Python<'_>, bar: u32, at: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
+        self.schedule(py, Command::SeekBar(bar), at)
     }
 
     /// Loop the bar range `[start, end)`. Returns the sequence id.
     #[pyo3(signature = (start, end, at=None))]
-    fn set_loop_bars(&self, start: u32, end: u32, at: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
-        self.schedule(Command::SetLoopBars(start, end), at)
+    fn set_loop_bars(
+        &self,
+        py: Python<'_>,
+        start: u32,
+        end: u32,
+        at: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<u64> {
+        self.schedule(py, Command::SetLoopBars(start, end), at)
     }
 
     /// Clear the loop. Returns the sequence id.
     #[pyo3(signature = (at=None))]
-    fn clear_loop(&self, at: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
-        self.schedule(Command::ClearLoop, at)
+    fn clear_loop(&self, py: Python<'_>, at: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
+        self.schedule(py, Command::ClearLoop, at)
     }
 
     /// Set the master gain (clamped to 0..2 by the core, ramped click-free).
     /// Returns the sequence id.
     #[pyo3(signature = (gain, at=None))]
-    fn set_gain(&self, gain: f32, at: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
+    fn set_gain(&self, py: Python<'_>, gain: f32, at: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
         if !gain.is_finite() {
             return Err(PyValueError::new_err(format!(
                 "gain must be finite, got {gain}"
             )));
         }
-        self.schedule(Command::SetGain(gain), at)
+        self.schedule(py, Command::SetGain(gain), at)
     }
 
     /// A quantized section transition: seek to the section's first bar at `at`
@@ -380,10 +391,14 @@ impl Performance {
     /// pending; an unknown section raises `UnknownPositionError` now, never a
     /// silent no-op later. Returns the sequence id.
     #[pyo3(signature = (name, at=None))]
-    fn transition(&self, name: &str, at: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
+    fn transition(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        at: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<u64> {
         let at = resolve_at(at)?;
-        lock(&self.shared)
-            .transition_to_section(name, at)
+        py.detach(|| PerformanceControl::new(&self.shared).transition_to_section(name, at))
             .map_err(perf_err)
     }
 
@@ -407,12 +422,11 @@ impl Performance {
         let doc = parse_doc(doc_json, self.sample_rate)?;
         let at = resolve_at(at)?;
         let deadline = lock(&self.shared).command_deadline(&at).map_err(perf_err)?;
-        let command = py.detach(|| Command::render_stinger(&doc, self.sample_rate, gain));
-        let mut pump = lock(&self.shared);
-        // A missed deadline fires on the next available frame. Record its actual
-        // onset so a captured take replays the audio that was heard.
-        let frame = deadline.max(pump.clock());
-        pump.schedule(command, At::Frame(frame)).map_err(perf_err)
+        py.detach(|| {
+            let command = Command::render_stinger(&doc, self.sample_rate, gain);
+            PerformanceControl::new(&self.shared).schedule(command, At::Frame(deadline))
+        })
+        .map_err(perf_err)
     }
 
     /// Swap to another program at `at` — the new program crossfades in from
@@ -421,7 +435,12 @@ impl Performance {
     /// it); a target the core rejects raises `PerformanceError` and the last
     /// valid program keeps running. Returns the sequence id.
     #[pyo3(signature = (program, at=None))]
-    fn swap(&self, program: PyRef<'_, Program>, at: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
+    fn swap(
+        &self,
+        py: Python<'_>,
+        program: PyRef<'_, Program>,
+        at: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<u64> {
         let program = program.shared();
         if program.doc.sample_rate != self.sample_rate {
             return Err(PyValueError::new_err(format!(
@@ -430,8 +449,7 @@ impl Performance {
                 program.doc.sample_rate, self.sample_rate
             )));
         }
-        let at = resolve_at(at)?;
-        lock(&self.shared).swap_to(program, at).map_err(perf_err)
+        self.schedule(py, Command::Swap(program), at)
     }
 
     /// A health snapshot: frames_rendered, commands_executed,
@@ -528,12 +546,15 @@ impl Performance {
                 PyValueError::new_err("snapshot['loop_range'] must be None or a (start, end) pair")
             })?)
         };
-        lock(&self.shared).apply_snapshot(&PerformanceSnapshot {
+        let state = PerformanceSnapshot {
             position,
             state,
             master_gain,
             loop_range,
-        });
+        };
+        snapshot
+            .py()
+            .detach(|| PerformanceControl::new(&self.shared).apply_snapshot(&state));
         Ok(())
     }
 

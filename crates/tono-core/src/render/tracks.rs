@@ -66,6 +66,7 @@ pub struct TracksRender {
 /// called with monotonically non-decreasing sample indices (the segment
 /// cursor only advances); starting mid-lane is fine — the strict-`>` advance
 /// picks the same segment a from-zero scan would.
+#[derive(Clone)]
 pub(crate) struct LaneCursor {
     /// Breakpoints sorted by time (the lane's authored order is not trusted).
     pts: Vec<AutoPoint>,

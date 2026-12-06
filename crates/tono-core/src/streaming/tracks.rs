@@ -31,6 +31,7 @@ use crate::render::{
 };
 
 /// What a mixer channel plays.
+#[derive(Clone)]
 enum Voice {
     /// A muted track contributes exact silence.
     Muted,
@@ -40,6 +41,7 @@ enum Voice {
 }
 
 /// One mixer channel's state.
+#[derive(Clone)]
 struct TrackStream {
     voice: Voice,
     /// The `at` start offset, in samples.
@@ -65,6 +67,7 @@ struct TrackStream {
 /// A resolved sidechain link: one follower's duck envelope, driven by the
 /// source track's positioned post-fader signal through an attack/release
 /// follower.
+#[derive(Clone)]
 struct DuckLink {
     follower: usize,
     source: usize,
@@ -79,6 +82,7 @@ struct DuckLink {
 /// A stereo insert chain (a bus's inserts or the master chain): every
 /// processor runs as a per-channel pair, and a reverb gets the 0/23
 /// decorrelated-tails spread.
+#[derive(Clone)]
 struct StereoChain(EffectChain, EffectChain);
 
 impl StereoChain {
@@ -99,6 +103,7 @@ impl StereoChain {
 }
 
 /// One mix bus: its insert chain and the return fader.
+#[derive(Clone)]
 struct BusStream {
     id: String,
     chain: StereoChain,
@@ -107,6 +112,7 @@ struct BusStream {
 
 /// Per-layer contribution accumulators (post fader/pan/offset/duck, pre
 /// bus/master), measured over the whole timeline.
+#[derive(Clone)]
 struct LayerAcc {
     id: String,
     mute: bool,
@@ -116,18 +122,21 @@ struct LayerAcc {
 
 /// The bounce's stem capture: every track's positioned contribution and
 /// every bus's processed return, over the whole document.
+#[derive(Clone)]
 struct StemBufs {
     tracks: Vec<(Vec<f32>, Vec<f32>)>,
     buses: Vec<(Vec<f32>, Vec<f32>)>,
 }
 
 /// The bounce-only measurements taken in the mix pass.
+#[derive(Clone)]
 struct Capture {
     layers: Vec<LayerAcc>,
     stems: Option<StemBufs>,
 }
 
 /// The `tracks` mixer — see the module docs for the pipeline.
+#[derive(Clone)]
 pub(crate) struct StreamTracks {
     tracks: Vec<TrackStream>,
     links: Vec<DuckLink>,

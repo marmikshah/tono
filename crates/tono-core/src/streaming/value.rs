@@ -11,6 +11,7 @@ use crate::render::{osc, rand_seed};
 /// can't diverge. Const/Note are constant; the modulators are the closed
 /// forms. `Rand` is stateful (carries its self-seeded walk) so it must be
 /// stepped once per sample in order.
+#[derive(Clone)]
 pub(crate) enum Val {
     Const(f32),
     Slide {

@@ -131,6 +131,10 @@ pub struct tono_core::catalog::Brass
 impl tono_core::catalog::Brass
 pub fn tono_core::catalog::Brass::section() -> tono_core::catalog::Voice
 pub fn tono_core::catalog::Brass::stab() -> tono_core::catalog::Voice
+pub struct tono_core::catalog::CatalogEntry
+pub tono_core::catalog::CatalogEntry::family: &'static str
+pub tono_core::catalog::CatalogEntry::make: fn() -> tono_core::catalog::Voice
+pub tono_core::catalog::CatalogEntry::slug: &'static str
 pub struct tono_core::catalog::Drums
 impl tono_core::catalog::Drums
 pub fn tono_core::catalog::Drums::acoustic() -> tono_core::catalog::Voice
@@ -239,6 +243,7 @@ impl serde_core::ser::Serialize for tono_core::catalog::VoiceParams
 pub fn tono_core::catalog::VoiceParams::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for tono_core::catalog::VoiceParams
 pub fn tono_core::catalog::VoiceParams::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub static tono_core::catalog::CATALOG: &[tono_core::catalog::CatalogEntry]
 pub mod tono_core::diag
 pub enum tono_core::diag::Severity
 pub tono_core::diag::Severity::Error
@@ -3391,6 +3396,12 @@ pub fn tono_core::runtime::performance::Performance::transport(&self) -> &tono_c
 impl tono_core::runtime::AudioSource for tono_core::runtime::performance::Performance
 pub fn tono_core::runtime::performance::Performance::fill(&mut self, &mut [f32]) -> usize
 pub fn tono_core::runtime::performance::Performance::reset(&mut self)
+pub struct tono_core::runtime::performance::PerformanceControl<'a>(_)
+impl<'a> tono_core::runtime::performance::PerformanceControl<'a>
+pub fn tono_core::runtime::performance::PerformanceControl<'a>::apply_snapshot(&mut self, &tono_core::runtime::performance::PerformanceSnapshot)
+pub fn tono_core::runtime::performance::PerformanceControl<'a>::new(&'a std::sync::poison::mutex::Mutex<tono_core::runtime::Pump<tono_core::runtime::performance::Performance>>) -> Self
+pub fn tono_core::runtime::performance::PerformanceControl<'a>::schedule(&mut self, tono_core::runtime::performance::Command, tono_core::runtime::performance::At) -> core::result::Result<u64, tono_core::runtime::performance::PerformanceError>
+pub fn tono_core::runtime::performance::PerformanceControl<'a>::transition_to_section(&mut self, &str, tono_core::runtime::performance::At) -> core::result::Result<u64, tono_core::runtime::performance::PerformanceError>
 pub struct tono_core::runtime::performance::PerformanceMetrics
 pub tono_core::runtime::performance::PerformanceMetrics::commands_dropped: u64
 pub tono_core::runtime::performance::PerformanceMetrics::commands_executed: u64
@@ -4149,6 +4160,8 @@ impl tono_core::streaming::EffectChain
 pub fn tono_core::streaming::EffectChain::process(&mut self, &mut [f32])
 pub fn tono_core::streaming::EffectChain::stereo(&[tono_core::dsl::Node], u32) -> core::option::Option<(Self, Self)>
 pub fn tono_core::streaming::EffectChain::try_new(&[tono_core::dsl::Node], u32) -> core::option::Option<Self>
+impl core::clone::Clone for tono_core::streaming::EffectChain
+pub fn tono_core::streaming::EffectChain::clone(&self) -> tono_core::streaming::EffectChain
 pub struct tono_core::streaming::StreamGraph
 impl tono_core::streaming::StreamGraph
 pub fn tono_core::streaming::StreamGraph::blockers(&tono_core::dsl::SoundDoc) -> alloc::vec::Vec<tono_core::streaming::StreamBlocker>
@@ -4161,6 +4174,8 @@ pub fn tono_core::streaming::StreamGraph::set_bend(&mut self, f32)
 pub fn tono_core::streaming::StreamGraph::set_cutoff(&mut self, f32)
 pub fn tono_core::streaming::StreamGraph::set_pitch(&mut self, f32)
 pub fn tono_core::streaming::StreamGraph::try_from_doc(&tono_core::dsl::SoundDoc) -> core::option::Option<Self>
+impl core::clone::Clone for tono_core::streaming::StreamGraph
+pub fn tono_core::streaming::StreamGraph::clone(&self) -> tono_core::streaming::StreamGraph
 pub mod tono_core::units
 pub enum tono_core::units::BeatError
 pub tono_core::units::BeatError::Overflow
