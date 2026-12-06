@@ -56,13 +56,13 @@ wheel, other platforms build from the sdist with a Rust toolchain.
 
 ## Status
 
-- **Formats:** SoundDoc/Song 2, DSP engine 5, Program 3. Older engine
-  revisions keep rendering unchanged.
+- **Formats:** SoundDoc/Song schema 2, DSP engine 5, Program format 3. Omitted
+  document pins use the current schema and engine. Other explicit revisions fail validation.
 - **Rust:** MSRV is 1.88 (pinned in `rust-toolchain.toml`). Versions follow
   semver; a changed render output for an existing `engine` revision is a bug.
 - **Platforms:** CI runs the core and CLI tests on Linux, macOS and Windows,
-  and releases attach CLI binaries for all three. The speaker adapter, the
-  Python extension and the wheels are built on Linux x86_64 only.
+  and compiles speaker playback on all three. Releases attach CLI binaries
+  for all three. CI builds and installs Python wheels on Linux x86_64.
 - **Quality gates:** about 600 tests, including property/fuzz tests, golden
   renders, realtime-allocation checks and soak runs; `clippy -D warnings`,
   strict rustdoc, `cargo deny` and an installed-wheel test on every PR.
@@ -79,9 +79,9 @@ wheel, other platforms build from the sdist with a Rust toolchain.
   [changelog](CHANGELOG.md) with a migration note, and the `semver` CI job
   reports it. Pin an exact version (`tono-core = "=1.12.0"`) if you need a
   fixed API.
-- The rendered output of any document pinned to an `engine` revision is part
-  of the API in every release: it never changes for that revision. A
-  different render for the same document, seed and sample rate is a bug.
+- For a supported document and engine revision, a different render for the
+  same document, seed and sample rate is a bug. To reproduce a historical
+  render, use a Tono release that supports its revisions.
 - MSRV bumps happen in minor releases and are noted in the changelog.
 
 ```text
@@ -150,14 +150,6 @@ original themes in three arrangements each, with editable Song scores.
 Use the [Sound Studio](https://marmikshah.github.io/tono/create) to add instrument
 layers, write notes, shape envelopes and effects, and export your own sounds.
 
-Ready PRs check pinned/latest Rust, Linux native builds and installed wheels.
-Before release run `cargo deny check advisories licenses` and
-`cargo test --locked -p tono-core --test soak -- --ignored`.
-Bump both versions in Cargo.toml; with Python 3.11+ run
-`python scripts/release.py check-version vX.Y.Z`, then tag the reviewed commit.
-Tags publish core then CLI and GitHub binaries. Wheels are a manual workflow;
-See the release section of [CONTRIBUTING.md](CONTRIBUTING.md); scripts provide `--help`.
-
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Security issues: [SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local checks and the [release procedure](CONTRIBUTING.md#releases). Report security issues through [SECURITY.md](SECURITY.md).

@@ -6,6 +6,9 @@ sound browser, Sound Studio and lessons are Vue pages under
 `.vitepress/theme/pages/` that render audio in the browser with the
 `tono-web` WebAssembly build of the same core DSP.
 
+Sound Studio is in maintenance mode. Fixes to editing, playback and saved-document
+compatibility are in scope. New editor features are deferred.
+
 From the repo root, with Node.js 22.12+ and the pinned Rust toolchain:
 
 ```sh

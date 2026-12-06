@@ -1,8 +1,9 @@
 # Contributing to tono
 
 Bug reports, fixes and docs improvements are welcome, including patches for
-macOS and Windows: CI runs the core and CLI tests there, but the speaker
-adapter and the Python extension are only checked on Linux. For larger
+macOS and Windows. CI runs the core and CLI tests and compiles speaker
+playback on Linux, macOS and Windows. The installed-wheel checks run on Linux
+x86_64. For larger
 changes, open an issue first so the design can be agreed before you invest time.
 
 ## Setup

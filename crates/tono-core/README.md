@@ -41,10 +41,10 @@ features enabled, so every optional module is listed there.
 
 A document rendered with the same `engine` revision, seed and sample rate
 produces the same samples on every supported target, in the offline renderer
-and in the real-time streaming path alike. Each document pins an `engine`
-revision; older revisions keep rendering unchanged when the engine grows, so a
-sound checked into a project never drifts. Golden-render tests in the
-repository hold the engine to that promise on every pull request.
+and in the real-time streaming path alike. This release accepts SoundDoc/Song schema 2 and DSP engine 5.
+Omitted pins select those defaults. Other explicit revisions fail validation.
+Use a release that supports the original revisions to reproduce a historical
+render. Golden-render tests check the samples on every pull request.
 
 ## Compatibility
 
