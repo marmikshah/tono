@@ -436,10 +436,9 @@ pub enum Node {
         /// Distortion curve.
         #[serde(default)]
         shape: DriveShape,
-        /// Antiderivative anti-aliasing. The waveshaper's harmonics fold back
-        /// as inharmonic alias dirt at the base rate; ADAA suppresses that for
-        /// clean distortion. Enabled by default; set `false` to hear the raw
-        /// aliasing curve.
+        /// Antiderivative anti-aliasing is enabled by default. Engine 6 also
+        /// oversamples the shaper at twice the project rate. Set `false` for
+        /// the unfiltered pointwise curve in either revision.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         aa: Option<bool>,
     },

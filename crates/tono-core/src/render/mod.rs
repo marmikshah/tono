@@ -11,7 +11,7 @@ mod seq;
 mod tests;
 
 pub(crate) use effects::{FilterKind, biquad_coeffs, drive_antideriv, drive_curve};
-pub(crate) use osc::{osc, poly_blep};
+pub(crate) use osc::{fixed_square, osc, pulse, saw};
 pub(crate) use seq::{Sequence, prepare_sequence};
 
 use crate::dsl::{Playback, SoundDoc};
@@ -88,14 +88,25 @@ pub fn render(doc: &SoundDoc) -> Signal {
 /// compare chunked fills against.
 #[cfg(test)]
 pub(crate) fn render_graph(doc: &SoundDoc) -> Signal {
-    crate::streaming::render_graph_offline(&doc.root, doc.sample_rate, doc.frame_count(), doc.seed)
+    crate::streaming::render_graph_offline(
+        &doc.root,
+        doc.sample_rate,
+        doc.frame_count(),
+        doc.seed,
+        doc.engine,
+    )
 }
 
 /// The non-mixer render path: one graph, one mono buffer.
 fn render_plain(doc: &SoundDoc) -> Signal {
     let sr = doc.sample_rate;
-    let mut out =
-        crate::streaming::render_graph_offline(&doc.root, sr, doc.frame_count(), doc.seed);
+    let mut out = crate::streaming::render_graph_offline(
+        &doc.root,
+        sr,
+        doc.frame_count(),
+        doc.seed,
+        doc.engine,
+    );
     // A loop is rendered as its seamless body (tail crossfaded onto the head).
     if let Playback::Loop {
         start_secs,

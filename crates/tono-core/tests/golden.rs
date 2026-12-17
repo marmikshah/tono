@@ -1,6 +1,6 @@
 //! Current-engine PCM regression corpus.
 //!
-//! These pins capture engine-5 sound, effects, loop output, normalization,
+//! These pins capture engine-5 and engine-6 sound, effects, loop output, normalization,
 //! groove, automation, buses and stereo mixing.
 //! Change a pin only after investigating an intentional product change.
 
@@ -468,4 +468,12 @@ fn example_recipes_replay_byte_identically() {
             "{file} changed from the baseline"
         );
     }
+}
+
+#[test]
+fn engine_6_sweep_and_oversampled_drive() {
+    let doc: SoundDoc = serde_json::from_str(include_str!("fixtures/engine6.json")).unwrap();
+    doc.validate().unwrap();
+    let output = render_product(&doc);
+    assert_eq!(hash_signal(&output.mono), 0x7474_C4AA_7526_773C);
 }

@@ -41,8 +41,10 @@ features enabled, so every optional module is listed there.
 
 A document rendered with the same `engine` revision, seed and sample rate
 produces the same samples on every supported target, in the offline renderer
-and in the real-time streaming path alike. This release accepts SoundDoc/Song schema 2 and DSP engine 5.
-Omitted pins select those defaults. Other explicit revisions fail validation.
+and in the real-time streaming path alike. SoundDocs and Songs default to
+schema 2 and DSP engine 5. Choose `tono_core::dsl::HIGH_QUALITY_ENGINE`
+(engine 6) for harmonic oscillators and oversampled drive. Unsupported
+revisions fail validation.
 Use a release that supports the original revisions to reproduce a historical
 render. Golden-render tests check the samples on every pull request.
 

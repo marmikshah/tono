@@ -5,10 +5,11 @@
 use std::f32::consts::TAU;
 
 use super::Ctx;
+use super::drive::Drive;
 use super::value::Val;
-use crate::dsl::{DriveShape, Node};
+use crate::dsl::Node;
 use crate::dsp;
-use crate::render::{FilterKind, biquad_coeffs, drive_antideriv, drive_curve};
+use crate::render::{FilterKind, biquad_coeffs};
 
 /// One resonator of a [`Proc::Modal`] bank: constant LTI coeffs + 2-pole state.
 #[derive(Clone)]
@@ -67,12 +68,7 @@ pub(super) enum Proc {
     },
     Drive {
         amount: Val,
-        shape: DriveShape,
-        adaa: bool,
-        x_prev: f32,
-        f_prev: f32,
-        dc_x: f32,
-        dc_y: f32,
+        state: Drive,
     },
     Tremolo {
         rate: f32,
@@ -195,42 +191,9 @@ impl Proc {
                     *x = x0 * (1.0 - *mix) + wet * *mix;
                 }
             }
-            Proc::Drive {
-                amount,
-                shape,
-                adaa,
-                x_prev,
-                f_prev,
-                dc_x,
-                dc_y,
-            } => {
-                // ADAA: the average of the curve over [x[n-1], x[n]] band-limits
-                // the foldback; the midpoint fallback avoids the 0/0 when
-                // consecutive inputs are nearly equal. A ~5 Hz one-pole DC
-                // blocker follows, since the difference quotient leaves a
-                // small DC term on asymmetric input.
-                const EPS: f32 = 1e-5;
-                const R: f32 = 0.9995;
+            Proc::Drive { amount, state } => {
                 for (i, x) in buf.iter_mut().enumerate() {
-                    let amt = amount.eval(t0 + i).max(0.0);
-                    if !*adaa {
-                        *x = drive_curve(amt * *x, *shape);
-                        continue;
-                    }
-                    let xn = amt * *x;
-                    let f = drive_antideriv(xn, *shape);
-                    let d = xn - *x_prev;
-                    let y = if d.abs() > EPS {
-                        (f - *f_prev) / d
-                    } else {
-                        drive_curve(0.5 * (xn + *x_prev), *shape)
-                    };
-                    *x_prev = xn;
-                    *f_prev = f;
-                    let yb = y - *dc_x + R * *dc_y;
-                    *dc_x = y;
-                    *dc_y = yb;
-                    *x = yb;
+                    *x = state.process(amount.eval(t0 + i).max(0.0) * *x);
                 }
             }
             Proc::Tremolo { rate, depth, srf } => {
@@ -401,13 +364,7 @@ pub(super) fn try_proc(node: &Node, ctx: &Ctx, _path: u64) -> Option<Proc> {
         }
         Node::Drive { amount, shape, aa } => Proc::Drive {
             amount: v(amount),
-            shape: *shape,
-            // ADAA is on unless the author selects the pointwise curve.
-            adaa: aa.unwrap_or(true),
-            x_prev: 0.0,
-            f_prev: drive_antideriv(0.0, *shape),
-            dc_x: 0.0,
-            dc_y: 0.0,
+            state: Drive::new(*shape, aa.unwrap_or(true), ctx.engine),
         },
         Node::Tremolo { rate, depth } => Proc::Tremolo {
             rate: *rate,

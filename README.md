@@ -133,9 +133,10 @@ optional `midi`, `encode`, and `play` features add MIDI, FLAC/Ogg, and playback.
 
 ## Versioning and stability
 
-- **Compatibility** — Rust 1.88+, SoundDoc and Song schema 2, DSP engine 5, Program
-  format 3. Omitted document pins use the current versions. Other explicit
-  revisions fail validation. Keep a compatible release to replay older projects.
+- **Compatibility** — Rust 1.88+, SoundDoc and Song schema 2, Program format 3.
+  DSP engine 5 remains the default. Set `"engine": 6` to try
+  [harmonic oscillators and oversampled drive](https://marmikshah.github.io/tono/reference/determinism#choosing-a-dsp-revision).
+  Keep a compatible release to replay older projects.
 - **API stability** — Before 2.0, minor releases may change public APIs, CLI
   commands, document fields, or the minimum Rust version. Check the
   [changelog](CHANGELOG.md) for migrations. Pin an exact version such as

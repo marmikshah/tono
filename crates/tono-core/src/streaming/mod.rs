@@ -11,6 +11,7 @@
 //! streaming, and the runtime then plays the buffer-backed
 //! [`crate::player::Player`] instead.
 
+mod drive;
 mod proc;
 mod source;
 mod tracks;
@@ -39,6 +40,7 @@ pub(crate) struct Ctx {
     pub(crate) sr: u32,
     pub(crate) n: usize,
     pub(crate) offline: bool,
+    pub(crate) engine: u32,
 }
 
 /// An unvalidated document can carry any sample rate, and every delay line,
@@ -49,19 +51,21 @@ const MAX_BUILD_RATE: u32 = *crate::dsl::bounds::SAMPLE_RATE_HZ.end();
 
 impl Ctx {
     /// Allow bounce-only nodes, including the SoundFont sampler.
-    pub(crate) fn offline(sr: u32, n: usize) -> Self {
+    pub(crate) fn offline(sr: u32, n: usize, engine: u32) -> Self {
         Ctx {
             sr: sr.min(MAX_BUILD_RATE),
             n,
+            engine,
             offline: true,
         }
     }
 
     /// Streaming in [`CHUNK`]-sized blocks; bounce-only nodes are refused.
-    pub(crate) fn stream(sr: u32, n: usize) -> Self {
+    pub(crate) fn stream(sr: u32, n: usize, engine: u32) -> Self {
         Ctx {
             sr: sr.min(MAX_BUILD_RATE),
             n,
+            engine,
             offline: false,
         }
     }
@@ -74,8 +78,14 @@ impl Ctx {
 /// Evaluate `node` for `n` samples at `sr` — the raw graph,
 /// with no output stage. `path` is the structural seed of the root (the
 /// document seed, or a track's stream seed).
-pub(crate) fn render_graph_offline(node: &Node, sr: u32, n: usize, path: u64) -> Vec<f32> {
-    let ctx = Ctx::offline(sr, n);
+pub(crate) fn render_graph_offline(
+    node: &Node,
+    sr: u32,
+    n: usize,
+    path: u64,
+    engine: u32,
+) -> Vec<f32> {
+    let ctx = Ctx::offline(sr, n, engine);
     let mut out = vec![0.0f32; n];
     // The bounce context builds every node; `None` would mean a variant the
     // walk does not know, which the exhaustive match in try_src rules out.
@@ -268,7 +278,7 @@ impl StreamGraph {
         if !Self::blockers(doc).is_empty() {
             return None;
         }
-        let ctx = Ctx::stream(doc.sample_rate, doc.frame_count());
+        let ctx = Ctx::stream(doc.sample_rate, doc.frame_count(), doc.engine);
 
         let root = match &doc.root {
             Node::Tracks {
@@ -417,7 +427,7 @@ pub struct EffectChain {
 impl EffectChain {
     /// Build an effect chain at `sr`; returns None for a non-streamable node.
     pub fn try_new(nodes: &[Node], sr: u32) -> Option<Self> {
-        Self::build(nodes, sr, 0)
+        Self::build(nodes, sr, 0, crate::dsl::ENGINE_VERSION)
     }
 
     /// A left/right pair of the chain: identical coefficients, independent
@@ -425,11 +435,18 @@ impl EffectChain {
     /// document mixer gives its buses — so a bus sounds the same live and
     /// bounced.
     pub fn stereo(nodes: &[Node], sr: u32) -> Option<(Self, Self)> {
-        Some((Self::build(nodes, sr, 0)?, Self::build(nodes, sr, 23)?))
+        Self::stereo_for_engine(nodes, sr, crate::dsl::ENGINE_VERSION)
     }
 
-    fn build(nodes: &[Node], sr: u32, spread: usize) -> Option<Self> {
-        let ctx = Ctx::stream(sr, sr as usize);
+    fn stereo_for_engine(nodes: &[Node], sr: u32, engine: u32) -> Option<(Self, Self)> {
+        Some((
+            Self::build(nodes, sr, 0, engine)?,
+            Self::build(nodes, sr, 23, engine)?,
+        ))
+    }
+
+    fn build(nodes: &[Node], sr: u32, spread: usize, engine: u32) -> Option<Self> {
+        let ctx = Ctx::stream(sr, sr as usize, engine);
         let procs = nodes
             .iter()
             .enumerate()

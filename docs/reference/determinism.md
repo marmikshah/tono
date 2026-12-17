@@ -1,19 +1,53 @@
 # Determinism and streaming
 
-A render depends on the graph, seed and sample rate. The current engine uses
+A render depends on the graph, DSP revision, seed and sample rate. The current engine uses
 fixed f64 transcendental kernels, so the same supported document produces
 byte-identical samples across platforms.
 
 ## Current formats
 
-SoundDocs and Songs use schema `version: 2` and DSP `engine: 5`. Omitted pins
-select these defaults. Explicit unsupported revisions fail validation.
+SoundDocs and Songs default to schema `version: 2` and DSP `engine: 5`.
+You can also select `engine: 6`. Unsupported pins fail validation.
 Compiled Programs use format 3 and verify both their content hash and resolved
 document on load. Recompile the source song when a bundle is unsupported.
 
 Noise, dust and pluck bursts use deterministic per-node random streams.
 Named tracks have independent streams; editing another track does not move
 their random draws. Save the source JSON and seed with exported audio.
+
+## Choosing a DSP revision
+
+Keep engine 5 to reproduce existing sounds. To try engine 6, change one
+field on a SoundDoc or Song. In Rust, set
+`doc.engine = tono_core::dsl::HIGH_QUALITY_ENGINE`.
+
+```json
+{
+  "name": "high-pulse",
+  "engine": 6,
+  "duration": 0.25,
+  "sample_rate": 48000,
+  "root": {
+    "type": "chain",
+    "stages": [
+      { "type": "square", "freq": 2700, "duty": 0.35 },
+      { "type": "drive", "amount": 3, "shape": "tanh" }
+    ]
+  }
+}
+```
+
+- At 48 kHz, saw and pulse oscillators blend from PolyBLEP to a finite
+  harmonic series between 1 and 1.5 kHz. The thresholds scale with sample
+  rate. Each partial fades out as it approaches Nyquist. This also applies
+  to unison and sequenced voices that use those oscillators.
+- Drive uses twice the project rate with half-band filtering. This reduces
+  aliasing and adds about six frames of delay per stage compared with engine
+  5. Account for that delay when mixing parallel dry and driven signals.
+  Set `"aa": false` to use the same unfiltered curve in either revision.
+- The extra math costs CPU. Measure the densest passage at the callback
+  size and sample rate you plan to ship. The engine pin travels with a
+  compiled Program. Standalone effect chains use engine 5.
 
 ## Memory use
 

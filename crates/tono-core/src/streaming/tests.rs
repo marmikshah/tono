@@ -799,3 +799,33 @@ fn multiple_blockers_all_report_once() {
         vec![StreamBlocker::Normalize, StreamBlocker::StereoTreatment,]
     );
 }
+
+#[test]
+fn opt_in_dsp_keeps_its_state_across_callback_boundaries() {
+    let mix = parse(include_str!("../../tests/fixtures/engine6.json"));
+    assert_tracks_byte_identical(&mix);
+    let mut doc = parse(
+        r#"{"name":"drive", "duration":0.08,"engine":6,"root":{
+       "type":"chain","stages":[
+           {"type":"super","wave":"square","freq":2300,"voices":3,"detune_cents":10},
+           {"type":"drive","amount":4,"shape":"fold"}]}}"#,
+    );
+    doc.validate().unwrap();
+    assert_byte_identical(&doc);
+    doc.engine = 5;
+    let regular = render_graph(&doc);
+    doc.engine = 6;
+    assert_ne!(regular, render_graph(&doc));
+}
+
+#[test]
+fn pointwise_drive_stays_identical_with_both_engines() {
+    let mut doc = parse(
+        r#"{"name":"raw","duration":0.015,"root":{
+       "type":"chain","stages":[
+           {"type":"sine","freq":2700},{"type":"drive","amount":7,"aa":false}]}}"#,
+    );
+    let regular = render_graph(&doc);
+    doc.engine = 6;
+    assert_eq!(bits(&regular), bits(&render_graph(&doc)));
+}

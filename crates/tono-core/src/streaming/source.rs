@@ -8,7 +8,7 @@ use super::proc::{Proc, try_proc};
 use super::value::Val;
 use crate::dsl::{Node, NoiseColor, SeqWave, Shape, SuperWave, Value};
 use crate::dsp::{Rng, adsr_env, node_path, node_seed};
-use crate::render::{Sequence, osc, poly_blep, prepare_sequence};
+use crate::render::{Sequence, fixed_square, osc, prepare_sequence, pulse, saw};
 
 /// Per-color filter state for a noise node.
 #[derive(Clone)]
@@ -32,17 +32,20 @@ pub(super) enum Src {
         srf: f32,
     },
     Square {
+        engine: u32,
         phase: f32,
         freq: Val,
         duty: Val,
         srf: f32,
     },
     Saw {
+        engine: u32,
         phase: f32,
         freq: Val,
         srf: f32,
     },
     Tri {
+        engine: u32,
         phase: f32,
         tri: f32,
         freq: Val,
@@ -57,6 +60,7 @@ pub(super) enum Src {
         srf: f32,
     },
     Super {
+        engine: u32,
         wave: SuperWave,
         freq: Val,
         phases: Vec<f32>,
@@ -122,6 +126,7 @@ impl Src {
                 }
             }
             Src::Square {
+                engine,
                 phase,
                 freq,
                 duty,
@@ -131,23 +136,26 @@ impl Src {
                     let t = t0 + i;
                     let dt = freq.eval(t).max(0.0) * pitch[i] / *srf;
                     let du = duty.eval(t).clamp(0.01, 0.99);
-                    let mut v = if *phase < du { 1.0 } else { -1.0 };
-                    v += poly_blep(*phase, dt);
-                    v -= poly_blep((*phase - du + 1.0).fract(), dt);
-                    *o = v;
+                    *o = pulse(*phase, dt, du, *engine);
                     *phase += dt;
                     *phase -= phase.floor();
                 }
             }
-            Src::Saw { phase, freq, srf } => {
+            Src::Saw {
+                phase,
+                freq,
+                srf,
+                engine,
+            } => {
                 for (i, o) in out.iter_mut().enumerate() {
                     let dt = freq.eval(t0 + i).max(0.0) * pitch[i] / *srf;
-                    *o = (2.0 * *phase - 1.0) - poly_blep(*phase, dt);
+                    *o = saw(*phase, dt, *engine);
                     *phase += dt;
                     *phase -= phase.floor();
                 }
             }
             Src::Tri {
+                engine,
                 phase,
                 tri,
                 freq,
@@ -156,9 +164,7 @@ impl Src {
                 for (i, o) in out.iter_mut().enumerate() {
                     let dt = freq.eval(t0 + i).max(0.0) * pitch[i] / *srf;
                     // Band-limited square (duty 0.5), integrated with a leak.
-                    let mut sq = if *phase < 0.5 { 1.0 } else { -1.0 };
-                    sq += poly_blep(*phase, dt);
-                    sq -= poly_blep((*phase + 0.5).fract(), dt);
+                    let sq = fixed_square(*phase, dt, *engine);
                     *tri = *tri * 0.9995 + 4.0 * dt * sq;
                     *o = *tri;
                     *phase += dt;
@@ -185,6 +191,7 @@ impl Src {
                 }
             }
             Src::Super {
+                engine,
                 wave,
                 freq,
                 phases,
@@ -198,15 +205,8 @@ impl Src {
                     for k in 0..phases.len() {
                         let dt = f * ratios[k] / *srf;
                         let s = match wave {
-                            SuperWave::Sawtooth => {
-                                (2.0 * phases[k] - 1.0) - poly_blep(phases[k], dt)
-                            }
-                            SuperWave::Square => {
-                                let mut sq = if phases[k] < 0.5 { 1.0 } else { -1.0 };
-                                sq += poly_blep(phases[k], dt);
-                                sq -= poly_blep((phases[k] + 0.5).fract(), dt);
-                                sq
-                            }
+                            SuperWave::Sawtooth => saw(phases[k], dt, *engine),
+                            SuperWave::Square => fixed_square(phases[k], dt, *engine),
                         };
                         acc += s;
                         phases[k] += dt;
@@ -360,26 +360,29 @@ pub(super) fn try_src(node: &Node, ctx: &Ctx, path: u64) -> Option<Src> {
             }
         }
         // The SoundFont sampler is an external stateful voice: bounce-only.
-        Node::Seq { wave, .. } if *wave != SeqWave::Sampler || ctx.offline => Src::Seq(
-            prepare_sequence(node, n, ctx.sr, &mut Rng::new(node_seed(path))),
-        ),
+        Node::Seq { wave, .. } if *wave != SeqWave::Sampler || ctx.offline => {
+            Src::Seq(prepare_sequence(node, ctx, &mut Rng::new(node_seed(path))))
+        }
         Node::Sine { freq } => Src::Sine {
             phase: 0.0,
             freq: v(freq),
             srf,
         },
         Node::Square { freq, duty } => Src::Square {
+            engine: ctx.engine,
             phase: 0.0,
             freq: v(freq),
             duty: v(duty),
             srf,
         },
         Node::Sawtooth { freq } => Src::Saw {
+            engine: ctx.engine,
             phase: 0.0,
             freq: v(freq),
             srf,
         },
         Node::Triangle { freq } => Src::Tri {
+            engine: ctx.engine,
             phase: 0.0,
             tri: 0.0,
             freq: v(freq),
@@ -414,6 +417,7 @@ pub(super) fn try_src(node: &Node, ctx: &Ctx, path: u64) -> Option<Src> {
                 ratios.push(crate::dsp::powf(2.0, cents / 1200.0));
             }
             Src::Super {
+                engine: ctx.engine,
                 wave: *wave,
                 freq: v(freq),
                 phases,

@@ -1200,6 +1200,7 @@ impl core::ops::deref::Deref for tono_core::dsl::ValidateError
 pub type tono_core::dsl::ValidateError::Target = str
 pub fn tono_core::dsl::ValidateError::deref(&self) -> &str
 pub const tono_core::dsl::ENGINE_VERSION: u32
+pub const tono_core::dsl::HIGH_QUALITY_ENGINE: u32
 pub const tono_core::dsl::SCHEMA_VERSION: u32
 pub fn tono_core::dsl::note_to_hz(&str) -> core::option::Option<f32>
 pub fn tono_core::dsl::tempo_map_beat_at_seconds(&[tono_core::dsl::TempoPoint], f64) -> f64
@@ -3378,21 +3379,22 @@ pub struct tono_core::runtime::performance::Performance
 impl tono_core::runtime::performance::Performance
 pub fn tono_core::runtime::performance::Performance::apply_snapshot(&mut self, &tono_core::runtime::performance::PerformanceSnapshot)
 pub fn tono_core::runtime::performance::Performance::clock(&self) -> u64
-pub fn tono_core::runtime::performance::Performance::command_deadline(&mut self, &tono_core::runtime::performance::At) -> core::result::Result<u64, tono_core::runtime::performance::PerformanceError>
 pub fn tono_core::runtime::performance::Performance::master_gain(&self) -> f32
 pub fn tono_core::runtime::performance::Performance::metrics(&self) -> tono_core::runtime::performance::PerformanceMetrics
 pub fn tono_core::runtime::performance::Performance::new(alloc::sync::Arc<tono_core::program::Program>) -> Self
 pub fn tono_core::runtime::performance::Performance::program(&self) -> &alloc::sync::Arc<tono_core::program::Program>
 pub fn tono_core::runtime::performance::Performance::queue_depth(&self) -> usize
 pub fn tono_core::runtime::performance::Performance::replay(&mut self, &[tono_core::runtime::performance::TimestampedCommand])
-pub fn tono_core::runtime::performance::Performance::schedule(&mut self, tono_core::runtime::performance::Command, tono_core::runtime::performance::At) -> core::result::Result<u64, tono_core::runtime::performance::PerformanceError>
 pub fn tono_core::runtime::performance::Performance::snapshot(&self) -> tono_core::runtime::performance::PerformanceSnapshot
 pub fn tono_core::runtime::performance::Performance::start_capture(&mut self)
-pub fn tono_core::runtime::performance::Performance::stinger(&mut self, &tono_core::dsl::SoundDoc, f32, tono_core::runtime::performance::At) -> core::result::Result<u64, tono_core::runtime::performance::PerformanceError>
 pub fn tono_core::runtime::performance::Performance::stop_capture(&mut self) -> alloc::vec::Vec<tono_core::runtime::performance::TimestampedCommand>
+pub fn tono_core::runtime::performance::Performance::transport(&self) -> &tono_core::runtime::Transport
+impl tono_core::runtime::performance::Performance
+pub fn tono_core::runtime::performance::Performance::command_deadline(&mut self, &tono_core::runtime::performance::At) -> core::result::Result<u64, tono_core::runtime::performance::PerformanceError>
+pub fn tono_core::runtime::performance::Performance::schedule(&mut self, tono_core::runtime::performance::Command, tono_core::runtime::performance::At) -> core::result::Result<u64, tono_core::runtime::performance::PerformanceError>
+pub fn tono_core::runtime::performance::Performance::stinger(&mut self, &tono_core::dsl::SoundDoc, f32, tono_core::runtime::performance::At) -> core::result::Result<u64, tono_core::runtime::performance::PerformanceError>
 pub fn tono_core::runtime::performance::Performance::swap_to(&mut self, alloc::sync::Arc<tono_core::program::Program>, tono_core::runtime::performance::At) -> core::result::Result<u64, tono_core::runtime::performance::PerformanceError>
 pub fn tono_core::runtime::performance::Performance::transition_to_section(&mut self, &str, tono_core::runtime::performance::At) -> core::result::Result<u64, tono_core::runtime::performance::PerformanceError>
-pub fn tono_core::runtime::performance::Performance::transport(&self) -> &tono_core::runtime::Transport
 impl tono_core::runtime::AudioSource for tono_core::runtime::performance::Performance
 pub fn tono_core::runtime::performance::Performance::fill(&mut self, &mut [f32]) -> usize
 pub fn tono_core::runtime::performance::Performance::reset(&mut self)
@@ -3645,21 +3647,22 @@ pub struct tono_core::runtime::Performance
 impl tono_core::runtime::performance::Performance
 pub fn tono_core::runtime::performance::Performance::apply_snapshot(&mut self, &tono_core::runtime::performance::PerformanceSnapshot)
 pub fn tono_core::runtime::performance::Performance::clock(&self) -> u64
-pub fn tono_core::runtime::performance::Performance::command_deadline(&mut self, &tono_core::runtime::performance::At) -> core::result::Result<u64, tono_core::runtime::performance::PerformanceError>
 pub fn tono_core::runtime::performance::Performance::master_gain(&self) -> f32
 pub fn tono_core::runtime::performance::Performance::metrics(&self) -> tono_core::runtime::performance::PerformanceMetrics
 pub fn tono_core::runtime::performance::Performance::new(alloc::sync::Arc<tono_core::program::Program>) -> Self
 pub fn tono_core::runtime::performance::Performance::program(&self) -> &alloc::sync::Arc<tono_core::program::Program>
 pub fn tono_core::runtime::performance::Performance::queue_depth(&self) -> usize
 pub fn tono_core::runtime::performance::Performance::replay(&mut self, &[tono_core::runtime::performance::TimestampedCommand])
-pub fn tono_core::runtime::performance::Performance::schedule(&mut self, tono_core::runtime::performance::Command, tono_core::runtime::performance::At) -> core::result::Result<u64, tono_core::runtime::performance::PerformanceError>
 pub fn tono_core::runtime::performance::Performance::snapshot(&self) -> tono_core::runtime::performance::PerformanceSnapshot
 pub fn tono_core::runtime::performance::Performance::start_capture(&mut self)
-pub fn tono_core::runtime::performance::Performance::stinger(&mut self, &tono_core::dsl::SoundDoc, f32, tono_core::runtime::performance::At) -> core::result::Result<u64, tono_core::runtime::performance::PerformanceError>
 pub fn tono_core::runtime::performance::Performance::stop_capture(&mut self) -> alloc::vec::Vec<tono_core::runtime::performance::TimestampedCommand>
+pub fn tono_core::runtime::performance::Performance::transport(&self) -> &tono_core::runtime::Transport
+impl tono_core::runtime::performance::Performance
+pub fn tono_core::runtime::performance::Performance::command_deadline(&mut self, &tono_core::runtime::performance::At) -> core::result::Result<u64, tono_core::runtime::performance::PerformanceError>
+pub fn tono_core::runtime::performance::Performance::schedule(&mut self, tono_core::runtime::performance::Command, tono_core::runtime::performance::At) -> core::result::Result<u64, tono_core::runtime::performance::PerformanceError>
+pub fn tono_core::runtime::performance::Performance::stinger(&mut self, &tono_core::dsl::SoundDoc, f32, tono_core::runtime::performance::At) -> core::result::Result<u64, tono_core::runtime::performance::PerformanceError>
 pub fn tono_core::runtime::performance::Performance::swap_to(&mut self, alloc::sync::Arc<tono_core::program::Program>, tono_core::runtime::performance::At) -> core::result::Result<u64, tono_core::runtime::performance::PerformanceError>
 pub fn tono_core::runtime::performance::Performance::transition_to_section(&mut self, &str, tono_core::runtime::performance::At) -> core::result::Result<u64, tono_core::runtime::performance::PerformanceError>
-pub fn tono_core::runtime::performance::Performance::transport(&self) -> &tono_core::runtime::Transport
 impl tono_core::runtime::AudioSource for tono_core::runtime::performance::Performance
 pub fn tono_core::runtime::performance::Performance::fill(&mut self, &mut [f32]) -> usize
 pub fn tono_core::runtime::performance::Performance::reset(&mut self)
