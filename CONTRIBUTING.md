@@ -24,7 +24,29 @@ Linux needs the ALSA development package (`libasound2-dev`).
 Criterion benchmarks live in `crates/tono-core/benches/render.rs`
 (`cargo bench --locked -p tono-core --bench render`, or append `-- --test`
 for a quick execution check). Compare timings on the same hardware and
-feature set; CI proves allocation behaviour, not wall-clock budgets.
+feature set. `runtime/ring_roundtrip_512` measures a pump and drain on one
+thread. Device latency and scheduler delays require separate measurements.
+
+## Checking audio changes
+
+```sh
+cargo test --locked -p tono-core --test audio_quality -- --nocapture
+cargo test --locked -p tono-core --test rt_alloc -- --nocapture
+cargo test --locked --release -p tono-core --no-default-features --test golden --test equivalence
+cargo test --locked -p tono-core --test soak -- --ignored
+```
+
+The spectral test measures unwanted power relative to the fundamental in
+decibels (dBc) for three oscillator shapes at 44.1, 48 and 96 kHz. More
+negative values mean less unwanted energy. For a new DSP revision, compare
+these readings and listen to level-matched renders. The golden tests check
+sample identity separately.
+
+The allocation test counts requested heap bytes on the rendering thread.
+For the bounce fixtures it subtracts the returned audio buffers to isolate
+temporary allocations. A separate sparse sequence check measures the cost of
+adding 118 seconds of rests between two notes. The soak tests compare long playback runs and the
+threaded audio ring against deterministic references.
 
 ## Ground rules
 
