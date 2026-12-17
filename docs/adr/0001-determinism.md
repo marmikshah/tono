@@ -16,7 +16,7 @@ select those current defaults; explicit unsupported revisions fail validation.
 
 The current renderer uses deterministic f64 transcendental kernels in
 `crates/tono-core/src/det.rs`. RNG streams remain seeded by node position and
-named tracks. One block evaluator serves both the bounce and streaming;
+named tracks. One bounded block evaluator serves both the bounce and streaming;
 whole-buffer constructs use a rendered Player fallback.
 
 Golden PCM hashes and block-size sweeps prove the current output. Investigate a
@@ -33,8 +33,9 @@ with the unknown type named. 1.11.0 removed `wavetable`, `bitcrush`,
 ## Consequences
 
 Each ready pull request runs the core and CLI tests, including the golden corpus,
-on Linux, macOS and Windows with the pinned toolchain. The Linux gate also runs
-with current stable Rust on the weekly schedule.
+on Linux, macOS and Windows with the pinned toolchain. The Linux gate also
+checks optimized PCM and Program hashes with default features disabled.
+It runs with current stable Rust on the weekly schedule.
 
 Useful proofs: `tests/golden.rs`, streaming byte-identity tests,
 `tests/equivalence.rs`, and `tests/soak.rs` in `crates/tono-core`.
