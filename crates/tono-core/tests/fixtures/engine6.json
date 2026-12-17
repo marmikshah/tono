@@ -1,0 +1,26 @@
+{
+  "name": "harmonic-sweep",
+  "engine": 6,
+  "duration": 0.08,
+  "sample_rate": 48000,
+  "root": {
+    "type": "tracks",
+    "tracks": [
+      {
+        "id": "saw",
+        "node": { "type": "sawtooth", "freq": { "slide": { "from": 650, "to": 8700, "secs": 0.08 } } },
+        "pan": -0.5
+      },
+      {
+        "id": "pulse",
+        "node": {
+          "type": "seq", "wave": "square", "duty": 0.32, "bpm": 120,
+          "env": { "a": 0.002, "d": 0.01, "s": 0.7, "r": 0.02 },
+          "notes": [{ "step": 0, "len": 1, "pitch": 2700 }]
+        },
+        "pan": 0.5
+      }
+    ],
+    "master": [{ "type": "drive", "amount": 3, "shape": "tanh" }]
+  }
+}

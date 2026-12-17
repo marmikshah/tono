@@ -23,8 +23,10 @@ use serde::{Deserialize, Serialize};
 /// The supported document schema revision.
 pub const SCHEMA_VERSION: u32 = 2;
 
-/// The supported deterministic DSP-kernel revision.
+/// The default deterministic DSP revision, including for unpinned documents.
 pub const ENGINE_VERSION: u32 = 5;
+/// Opt-in DSP revision with harmonic oscillators and oversampled drive.
+pub const HIGH_QUALITY_ENGINE: u32 = 6;
 
 pub(crate) fn default_version() -> u32 {
     SCHEMA_VERSION
@@ -78,7 +80,7 @@ pub struct SoundDoc {
     /// Document schema revision. Omitted JSON pins use the current schema.
     #[serde(default = "default_version")]
     pub version: u32,
-    /// DSP-kernel revision. Only the current revision is supported.
+    /// DSP revision. Defaults to [`ENGINE_VERSION`]. Set [`HIGH_QUALITY_ENGINE`] to opt in.
     #[serde(default = "default_engine")]
     pub engine: u32,
     /// Optional stereo treatment applied to the final mono render. Defaults to

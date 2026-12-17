@@ -11,8 +11,8 @@ use super::bounds::{
     TARGET_LUFS, tempo_map_problems,
 };
 use super::{
-    Adsr, AutoLane, AutoTarget, Bus, ENGINE_VERSION, Modulator, Node, Playback, SCHEMA_VERSION,
-    SeqWave, SoundDoc, Stereo, TempoPoint, Track, Value, note_to_hz,
+    Adsr, AutoLane, AutoTarget, Bus, ENGINE_VERSION, HIGH_QUALITY_ENGINE, Modulator, Node,
+    Playback, SCHEMA_VERSION, SeqWave, SoundDoc, Stereo, TempoPoint, Track, Value, note_to_hz,
 };
 
 impl Adsr {
@@ -108,8 +108,10 @@ impl SoundDoc {
             ));
         }
         let e = self.engine;
-        if e != ENGINE_VERSION {
-            return Err(format!("unsupported engine {e}; expected {ENGINE_VERSION}"));
+        if !matches!(e, ENGINE_VERSION | HIGH_QUALITY_ENGINE) {
+            return Err(format!(
+                "unsupported engine {e}; expected {ENGINE_VERSION} or {HIGH_QUALITY_ENGINE}"
+            ));
         }
         if !(self.duration > 0.0 && self.duration <= MAX_DURATION_SECS) {
             return Err(format!(

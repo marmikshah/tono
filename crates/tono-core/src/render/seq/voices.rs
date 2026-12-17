@@ -4,7 +4,7 @@ use super::kit::{cowbell_sample, kit_drum};
 use super::{Adsr, Envelope, SeqVoice, SeqWave, Val, attack_frames};
 use crate::dsl::Shape;
 use crate::dsp::{self, Rng};
-use crate::render::{osc, poly_blep};
+use crate::render::{fixed_square, osc, pulse, saw};
 use std::f32::consts::TAU;
 
 pub(super) trait Instrument: Send + Sync {
@@ -49,9 +49,11 @@ pub(super) fn instrument_for(
     pitch: &Val,
     len: usize,
     frames: usize,
-    sr: u32,
+    ctx: &crate::streaming::Ctx,
     rng: &mut Rng,
 ) -> Box<dyn Instrument> {
+    let sr = ctx.sr;
+    let engine = ctx.engine;
     let srf = sr as f32;
     let first = || pitch.clone().eval(0);
     match voice.wave {
@@ -61,10 +63,7 @@ pub(super) fn instrument_for(
             instrument(move |i, fi| {
                 let dt = fi.max(0.0) / srf;
                 let duty = duty_mod.eval(i).clamp(0.01, 0.99);
-                let mut v = if phase < duty { 1.0 } else { -1.0 };
-                v += poly_blep(phase, dt);
-                v -= poly_blep((phase - duty + 1.0).fract(), dt);
-                let sample = v;
+                let sample = pulse(phase, dt, duty, engine);
                 phase += dt;
                 phase -= phase.floor();
                 sample
@@ -74,21 +73,18 @@ pub(super) fn instrument_for(
             let (mut phase, mut tri) = (0.0f32, 0.0f32);
             instrument(move |_, fi| {
                 let dt = fi.max(0.0) / srf;
-                let mut sq = if phase < 0.5 { 1.0 } else { -1.0 };
-                sq += poly_blep(phase, dt);
-                sq -= poly_blep((phase + 0.5).fract(), dt);
+                let sq = fixed_square(phase, dt, engine);
                 tri = tri * 0.9995 + 4.0 * dt * sq;
-                let sample = tri;
                 phase += dt;
                 phase -= phase.floor();
-                sample
+                tri
             })
         }
         SeqWave::Sawtooth => {
             let mut phase = 0.0f32;
             instrument(move |_, fi| {
                 let dt = fi.max(0.0) / srf;
-                let sample = (2.0 * phase - 1.0) - poly_blep(phase, dt);
+                let sample = saw(phase, dt, engine);
                 phase += dt;
                 phase -= phase.floor();
                 sample
@@ -129,12 +125,12 @@ pub(super) fn instrument_for(
         SeqWave::Piano => piano_note(voice, gain, first(), sr, frames, rng),
         SeqWave::Epiano => epiano_note(gain, first(), sr),
         SeqWave::Organ => organ_note(sr),
-        SeqWave::Strings => strings_note(sr),
-        SeqWave::Brass => brass_note(gain, sr),
+        SeqWave::Strings => strings_note(sr, engine),
+        SeqWave::Brass => brass_note(gain, sr, engine),
         SeqWave::Flute => flute_note(gain, sr, rng.take_draws(frames)),
         SeqWave::Mallet => mallet_note(gain, sr),
         SeqWave::Bell => bell_note(sr),
-        SeqWave::Bass => bass_note(voice, gain, sr),
+        SeqWave::Bass => bass_note(voice, gain, sr, engine),
         SeqWave::Kit => kit_drum(first(), sr, frames, rng, voice.kit),
         // Handled wholesale in sampler_seq (shared synthesizer, polyphony).
         SeqWave::Sampler => unreachable!("sampler renders via sampler_seq"),
@@ -348,7 +344,7 @@ fn organ_note(sr: u32) -> Box<dyn Instrument> {
 
 /// String ensemble: three saws detuned ±8 cents, phase-spread, swelling
 /// in like a bow stroke, mellowed by a one-pole lowpass.
-fn strings_note(sr: u32) -> Box<dyn Instrument> {
+fn strings_note(sr: u32, engine: u32) -> Box<dyn Instrument> {
     let srf = sr as f32;
     let detunes = [0.995_39f32, 1.0, 1.004_63]; // ∓8 cents
     let mut phases = [0.0f32, 0.33, 0.67];
@@ -359,7 +355,7 @@ fn strings_note(sr: u32) -> Box<dyn Instrument> {
         let mut s = 0.0;
         for (p, det) in phases.iter_mut().zip(detunes) {
             let dt = fi.max(0.0) * det / srf;
-            s += (2.0 * *p - 1.0) - poly_blep(*p, dt);
+            s += saw(*p, dt, engine);
             *p += dt;
             *p -= p.floor();
         }
@@ -372,7 +368,7 @@ fn strings_note(sr: u32) -> Box<dyn Instrument> {
 /// Brass: two band-limited saws detuned ±0.4% through a one-pole lowpass
 /// whose cutoff swells from ~800 Hz toward ~2.2 kHz over the first ~70 ms —
 /// the lip-reed "blat" of a horn attack. Velocity opens the filter further.
-fn brass_note(gain: f32, sr: u32) -> Box<dyn Instrument> {
+fn brass_note(gain: f32, sr: u32, engine: u32) -> Box<dyn Instrument> {
     let srf = sr as f32;
     let detunes = [0.996f32, 1.004];
     let mut phases = [0.0f32, 0.5]; // phase-spread so the onset isn't a click
@@ -382,7 +378,7 @@ fn brass_note(gain: f32, sr: u32) -> Box<dyn Instrument> {
         let mut s = 0.0;
         for (p, det) in phases.iter_mut().zip(detunes) {
             let dt = fi.max(0.0) * det / srf;
-            s += (2.0 * *p - 1.0) - poly_blep(*p, dt);
+            s += saw(*p, dt, engine);
             *p += dt;
             *p -= p.floor();
         }
@@ -480,7 +476,7 @@ fn bell_note(sr: u32) -> Box<dyn Instrument> {
 /// original fingered bass bit-for-bit (and draw no RNG, so it streams
 /// byte-identically). `bass_click` adds a deterministic pick tick,
 /// `bass_drive` a tanh grit, `bass_sub_ratio` an octave-down sub.
-fn bass_note(voice: &SeqVoice, gain: f32, sr: u32) -> Box<dyn Instrument> {
+fn bass_note(voice: &SeqVoice, gain: f32, sr: u32, engine: u32) -> Box<dyn Instrument> {
     let bass = *voice.bass;
     let srf = sr as f32;
     const BASS_CLICK_TAU: f32 = 0.008;
@@ -493,7 +489,7 @@ fn bass_note(voice: &SeqVoice, gain: f32, sr: u32) -> Box<dyn Instrument> {
     instrument(move |i, fi| {
         let dt = fi.max(0.0) / srf;
         let t = i as f32 / srf;
-        let saw = (2.0 * phase - 1.0) - poly_blep(phase, dt);
+        let saw = saw(phase, dt, engine);
         let cutoff = bass.bass_cutoff
             + (bass.bass_env + bass.bass_env_vel * gain) * dsp::exp(-t / decay)
             + bass.bass_click * dsp::exp(-t / BASS_CLICK_TAU);

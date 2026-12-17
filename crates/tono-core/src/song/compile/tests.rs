@@ -596,3 +596,16 @@ fn buses_and_sends_pass_through_to_the_document() {
     // And the mix renders (the send leaves a reverb tail).
     assert!(!program.render_mono().is_empty());
 }
+
+#[test]
+fn engine_pin_survives_compilation_and_program_loading() {
+    let mut song = demo_song();
+    let options = CompileOptions::default();
+    let regular = song.compile(&options).unwrap();
+    song.engine = crate::dsl::HIGH_QUALITY_ENGINE;
+    let quality = song.compile(&options).unwrap();
+    assert_ne!(regular.hash, quality.hash);
+    let loaded = Program::from_json(&quality.to_json()).unwrap();
+    assert_eq!(loaded.doc.engine, crate::dsl::HIGH_QUALITY_ENGINE);
+    assert_eq!(loaded.hash, quality.hash);
+}

@@ -67,7 +67,9 @@ fn unsupported_engines_are_rejected() {
         },
     );
     assert_eq!(doc.validate(), Ok(()));
-    for engine in [0, 1, 2, 3, 4, ENGINE_VERSION + 1] {
+    doc.engine = HIGH_QUALITY_ENGINE;
+    assert_eq!(doc.validate(), Ok(()));
+    for engine in [0, 1, 2, 3, 4, HIGH_QUALITY_ENGINE + 1] {
         doc.engine = engine;
         assert!(doc.validate().unwrap_err().contains("unsupported engine"));
     }

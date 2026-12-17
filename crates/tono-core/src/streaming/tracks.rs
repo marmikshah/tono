@@ -84,7 +84,7 @@ struct StereoChain(EffectChain, EffectChain);
 
 impl StereoChain {
     fn build(nodes: &[Node], ctx: &Ctx) -> Option<Self> {
-        let (l, r) = EffectChain::stereo(nodes, ctx.sr)?;
+        let (l, r) = EffectChain::stereo_for_engine(nodes, ctx.sr, ctx.engine)?;
         Some(StereoChain(l, r))
     }
 
@@ -438,7 +438,7 @@ pub(crate) fn mix_offline(doc: &SoundDoc) -> Option<TracksRender> {
     else {
         return None;
     };
-    let ctx = Ctx::offline(doc.sample_rate, doc.frame_count());
+    let ctx = Ctx::offline(doc.sample_rate, doc.frame_count(), doc.engine);
     let mut mix = StreamTracks::build(tracks, buses, master, doc.seed, &ctx)?;
     let mut levels = vec![LayerAcc::default(); tracks.len()];
     let (mut left, mut right) = (vec![0.0; ctx.n], vec![0.0; ctx.n]);
@@ -467,7 +467,7 @@ pub(crate) fn mix_stems(doc: &SoundDoc) -> Option<Vec<Stem>> {
     let Node::Tracks { tracks, buses, .. } = &doc.root else {
         return None;
     };
-    let ctx = Ctx::offline(doc.sample_rate, doc.frame_count());
+    let ctx = Ctx::offline(doc.sample_rate, doc.frame_count(), doc.engine);
     let mut mix = StreamTracks::build(tracks, buses, &[], doc.seed, &ctx)?;
     let stem = |id, is_bus, bus| Stem {
         id,

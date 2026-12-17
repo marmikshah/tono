@@ -254,7 +254,13 @@ impl Default for Sequence {
     }
 }
 
-pub(crate) fn prepare_sequence(node: &Node, n: usize, sr: u32, rng: &mut Rng) -> Sequence {
+pub(crate) fn prepare_sequence(
+    node: &Node,
+    ctx: &crate::streaming::Ctx,
+    rng: &mut Rng,
+) -> Sequence {
+    let sr = ctx.sr;
+    let n = ctx.n;
     let Some((voice, bpm, steps_per_beat, notes)) = SeqVoice::from_node(node) else {
         return Sequence::default();
     };
@@ -289,7 +295,7 @@ pub(crate) fn prepare_sequence(node: &Node, n: usize, sr: u32, rng: &mut Rng) ->
         }
         let frames = start..start + len.min(n - start);
         let pitch = Val::build(&note.pitch, sr, len);
-        let instrument = instrument_for(&voice, note.gain, &pitch, len, frames.len(), sr, rng);
+        let instrument = instrument_for(&voice, note.gain, &pitch, len, frames.len(), ctx, rng);
         plan.push(Note {
             frames,
             pitch,

@@ -6,6 +6,11 @@ Design decisions live in [docs/adr/](docs/adr/README.md).
 
 ## Unreleased
 
+- Set `"engine": 6` on a SoundDoc or Song, or use
+  `tono_core::dsl::HIGH_QUALITY_ENGINE`, for harmonic saw and pulse
+  oscillators and 2× oversampled drive. This costs extra CPU and adds
+  about six frames of delay per antialiased drive stage compared with
+  engine 5. Unpinned documents continue to use engine 5.
 - Live instruments advance vibrato, filter wobble and tremolo on a continuous
   64-frame clock. Changing the callback size no longer changes the performance.
   Each LFO switches off independently at a nonpositive rate. Live pitch and

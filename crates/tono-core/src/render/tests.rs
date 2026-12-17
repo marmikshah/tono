@@ -480,6 +480,7 @@ fn adaa_can_be_disabled_explicitly() {
         44_100,
         raw.len(),
         0,
+        crate::dsl::ENGINE_VERSION,
     );
     let mut reference: Vec<f32> = sine
         .iter()

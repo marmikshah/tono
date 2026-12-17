@@ -12,12 +12,13 @@ readme = "README.md"
 keywords = ["audio", "synthesis", "dsp", "chiptune", "gamedev"]
 categories = ["multimedia::audio", "game-development"]
 # The published package carries the library and its examples only. Benches and
-# the regression suite stay in the repository; the one fixture a unit test
-# embeds with `include_str!` is kept so `cargo test` compiles from the package.
+# the regression suite stay in the repository. Include fixtures embedded by
+# unit tests so `cargo test` compiles from the package.
 exclude = [
     "/benches/",
     "/tests/",
     "!/tests/fixtures/parametric-impact.patch.json",
+    "!/tests/fixtures/engine6.json",
 ]
 
 # docs.rs builds the full feature set so every optional API is documented.

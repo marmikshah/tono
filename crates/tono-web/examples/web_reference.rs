@@ -42,6 +42,9 @@ fn main() -> Result<(), String> {
         "wave":"piano", "env":{"a":0.002, "d":0.01, "s":0.3, "r":0.02},
         "notes":[{"step":0, "len":1, "pitch":"C4"}, {"step":0, "len":1, "pitch":"G4"}]}}),
     );
+    cases.push(
+        serde_json::from_str(include_str!("../../tono-core/tests/fixtures/engine6.json")).unwrap(),
+    );
     let references: Vec<_> = cases
         .into_iter()
         .map(|document| {

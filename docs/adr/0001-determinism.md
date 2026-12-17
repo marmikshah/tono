@@ -11,8 +11,11 @@ separate behavior paths without serving the current product.
 
 ## Decision
 
-Support SoundDoc/Song schema 2 and DSP engine 5 only. Omitted document pins
-select those current defaults; explicit unsupported revisions fail validation.
+Keep SoundDoc/Song schema 2 and DSP engine 5 as the defaults. Accept an
+explicit engine 6 pin for the new oscillator and drive kernels. Both use
+the same graph evaluator and scheduling rules. Compiling a Song preserves
+the engine in the resolved document and its hash. Unsupported pins fail
+validation. Golden samples cover both revisions.
 
 The current renderer uses deterministic f64 transcendental kernels in
 `crates/tono-core/src/det.rs`. RNG streams remain seeded by node position and
