@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1280" height="320" viewBox="0 0 1280 320">
+  <title>tono. Deterministic game audio</title>
+  <defs>
+    <radialGradient id="light" cx="73%" cy="68%" r="51%" gradientTransform="translate(0 -0.68) scale(1 2)">
+      <stop stop-color="#332763"/>
+      <stop offset=".64" stop-color="#1c1a37"/>
+      <stop offset="1" stop-color="#12131a"/>
+    </radialGradient>
+    <linearGradient id="trace">
+      <stop stop-color="#8e73ff" stop-opacity="0"/>
+      <stop offset=".16" stop-color="#957aff"/>
+      <stop offset=".43" stop-color="#d8bbff"/>
+      <stop offset=".65" stop-color="#ab9bff"/>
+      <stop offset=".85" stop-color="#7be7eb"/>
+      <stop offset="1" stop-color="#8af3cb" stop-opacity=".15"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#bcbaff" stroke-opacity=".10"/>
+      <circle cx="0" cy="0" r="2" fill="#c4c2ff" opacity=".48"/>
+    </pattern>
+    <linearGradient id="fade">
+      <stop stop-color="white" stop-opacity="0"/>
+      <stop offset=".25" stop-color="white"/>
+    </linearGradient>
+    <mask id="edge"><rect x="520" width="800" height="320" fill="url(#fade)"/></mask>
+    <clipPath id="card"><rect width="1280" height="320" rx="22"/></clipPath>
+    <path id="signal" fill="none" stroke="url(#trace)" stroke-width="2.3"
+      d="M498 160 C592 160 584 108 645 108 S720 265 780 265 S852 36 919 36 S998 253 1066 253 S1134 102 1212 102 S1264 160 1350 160"/>
+    <g id="ribbon">
+      <use xlink:href="#signal"/>
+      <use xlink:href="#signal" transform="translate(5 12) scale(1 .925)"/>
+      <use xlink:href="#signal" transform="translate(10 24) scale(1 .85)"/>
+      <use xlink:href="#signal" transform="translate(15 36) scale(1 .775)"/>
+      <use xlink:href="#signal" transform="translate(20 48) scale(1 .7)"/>
+      <use xlink:href="#signal" transform="translate(25 60) scale(1 .625)"/>
+      <use xlink:href="#signal" transform="translate(30 72) scale(1 .55)"/>
+      <use xlink:href="#signal" transform="translate(35 84) scale(1 .475)"/>
+      <use xlink:href="#signal" transform="translate(40 96) scale(1 .4)"/>
+      <use xlink:href="#signal" transform="translate(45 108) scale(1 .325)"/>
+    </g>
+  </defs>
+  <g clip-path="url(#card)">
+    <rect width="1280" height="320" fill="url(#light)"/>
+    <rect x="520" width="800" height="320" fill="url(#grid)" mask="url(#edge)"/>
+    <path d="M508 160H1280" stroke="url(#trace)" opacity=".65"/>
+    <use xlink:href="#ribbon" transform="translate(100 320) scale(1 -1)" opacity=".66"/>
+    <use xlink:href="#ribbon"/>
+    <g fill="#b6a4ff">
+      <rect x="75" y="120" width="12" height="26" rx="6"/>
+      <rect x="97" y="101" width="12" height="64" rx="6"/>
+      <rect x="119" y="77" width="12" height="112" rx="6"/>
+      <rect x="141" y="97" width="12" height="72" rx="6"/>
+      <rect x="163" y="116" width="12" height="34" rx="6"/>
+      <circle cx="467" cy="157" r="10"/>
+    </g>
+    <g fill="none" stroke="#faf8ff" stroke-width="17">
+      <path d="M199 112H245 M214 92V145Q214 166 245 158"/>
+      <circle cx="284" cy="136" r="25"/>
+      <path d="M330 168V105 M330 132C330 103 373 99 373 129V168"/>
+      <circle cx="423" cy="136" r="25"/>
+    </g>
+    <text x="74" y="244" fill="#dad7f2" font-size="35" font-family="Helvetica Neue,Arial,sans-serif" letter-spacing=".1">Deterministic game audio</text>
+  </g>
+</svg>
