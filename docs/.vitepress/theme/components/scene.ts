@@ -24,7 +24,8 @@ export function drawScene(ctx: CanvasRenderingContext2D, index: number) {
   ctx.fillStyle = sky;
   ctx.fillRect(0, 0, 320, 180);
   for (let i = 0; i < 136; i++) {
-    const x = random() * 320, y = random() * 80;
+    const x = random() * 320,
+      y = random() * 80;
     block(x, y, 1, 1, "#ffffffa8");
     if (i % 22 === 0) {
       block(x - 2, y, 5, 1, "#ffffffaa");
@@ -39,7 +40,8 @@ export function drawScene(ctx: CanvasRenderingContext2D, index: number) {
     block(sun - dx, 67 + dy, dx * 2, 1, dy > 9 && style === 0 ? "#ff9487" : colors[3]);
   }
   for (let i = 0; i < 48; i++) {
-    const x = random() * 320, y = random() * 71 + 25;
+    const x = random() * 320,
+      y = random() * 71 + 25;
     block(x, y, random() * 45 + 8, 1 + random() * 3, "#fff5d32a");
   }
   for (let layer = 0; layer < 4; layer++) {
@@ -48,8 +50,12 @@ export function drawScene(ctx: CanvasRenderingContext2D, index: number) {
     let noise = 0;
     for (let x = 0; x < 320; x++) {
       noise = noise * 0.92 + random() * 4 - 2;
-      const ridge = 102 + layer * 21 - 0.2 * Math.abs(x - sun)
-        + 15 * Math.sin(x * 0.027 + layer * 4 + index) + 5 * Math.sin(x * 0.068 + layer);
+      const ridge =
+        102 +
+        layer * 21 -
+        0.2 * Math.abs(x - sun) +
+        15 * Math.sin(x * 0.027 + layer * 4 + index) +
+        5 * Math.sin(x * 0.068 + layer);
       const y = Math.round(ridge + (style === 2 ? 0 : noise));
       block(x, y, 1, 180 - y, ink);
       if (skyline && x % 8 === 0) {
@@ -64,7 +70,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, index: number) {
       if ((style === 1 || style === 3) && random() < 0.11 + layer / 20) {
         const h = Math.floor((layer + 1) * (3 + 10 * random()));
         for (let j = 1; j <= h; j++) {
-          const size = Math.floor((1 - j / h) * h * 0.2 * (1 - j % 5 / 12));
+          const size = Math.floor((1 - j / h) * h * 0.2 * (1 - (j % 5) / 12));
           block(x - size, y - j, 2 * size + 1, 1, ink);
         }
       }
