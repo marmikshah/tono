@@ -1,8 +1,8 @@
 //! Export the site's editable SoundDocs and compact waveform manifests.
 //!
 //! The browser renders these recipes with the same Rust engine through WASM.
-//! This build step ships no WAV or OGG files; synthesis here only supplies the
-//! waveform envelope shown before a visitor chooses to play a sound.
+//! This build step ships no WAV or OGG files; one native render supplies the waveform
+//! preview and the per-channel checksums used by the browser tests.
 
 use std::{
     fs,
@@ -31,6 +31,7 @@ fn main() -> anyhow::Result<()> {
         _ => anyhow::bail!(USAGE),
     };
     fs::create_dir_all(&out)?;
+    let mut checksums = serde_json::Map::new();
     let mut samples = Vec::new();
     for template in SfxTemplate::ALL {
         for seed in 42..46 {
@@ -38,6 +39,7 @@ fn main() -> anyhow::Result<()> {
             let doc = generate_sfx(&spec)?;
             let stem = format!("{template}-{seed}");
             let exported = export_doc(&out, &stem, &doc)?;
+            checksums.insert(exported.source.clone(), json!(exported.checksums));
             samples.push(json!({
                 "template": template,
                 "seed": seed,
@@ -66,6 +68,7 @@ fn main() -> anyhow::Result<()> {
             let doc = tono_content::library::generate(&spec)?;
             let stem = format!("{}-{}", recipe.id, variant.id());
             let exported = export_doc(&out, &stem, &doc)?;
+            checksums.insert(exported.source.clone(), json!(exported.checksums));
             variants.push(json!({
                 "id": variant.id(),
                 "label": variant.label(),
@@ -98,6 +101,7 @@ fn main() -> anyhow::Result<()> {
             let doc = tono_content::bgm::generate(&spec)?;
             let stem = format!("bgm-{}-{}", composition.id, variant.id());
             let exported = export_doc(&out, &stem, &doc)?;
+            checksums.insert(exported.source.clone(), json!(exported.checksums));
             let score = format!("{stem}.song.json");
             fs::write(
                 out.join(&score),
@@ -130,6 +134,7 @@ fn main() -> anyhow::Result<()> {
         }));
     }
     fs::write(out.join("bgm.json"), serde_json::to_string(&music)?)?;
+    fs::write(out.join("pcm.json"), serde_json::to_string(&checksums)?)?;
     println!(
         "Prepared {} starter recipes, {sound_count} library sounds, and {music_count} musical loops; no audio files",
         samples.len(),
@@ -141,12 +146,23 @@ struct ExportedDoc {
     source: String,
     duration: f64,
     waveform: Value,
+    checksums: [String; 2],
+}
+
+// Mix each IEEE-754 word into a 64-bit checksum. Use bits rather than
+// numeric equality so even a sign change on zero is detectable.
+fn checksum(samples: &[f32]) -> String {
+    let hash = samples.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, sample| {
+        (h ^ u64::from(sample.to_bits())).wrapping_mul(0x100_0000_01b3)
+    });
+    format!("{hash:016x}")
 }
 
 fn export_doc(out: &Path, stem: &str, doc: &SoundDoc) -> anyhow::Result<ExportedDoc> {
     let source = format!("{stem}.json");
     fs::write(out.join(&source), serde_json::to_string(doc)?)?;
-    let audio = tono_core::render::render(doc);
+    let product = tono_core::render::render_product(doc);
+    let audio = &product.mono;
     // A small actual peak envelope. Four decimal places are sufficient for a
     // visual preview and keep the manifest compact; synthesis stays unchanged.
     let waveform: Vec<f64> = (0..80)
@@ -160,7 +176,11 @@ fn export_doc(out: &Path, stem: &str, doc: &SoundDoc) -> anyhow::Result<Exported
             (f64::from(peak) * 10_000.0).round() / 10_000.0
         })
         .collect();
+    let (left, right) = product
+        .stereo
+        .unwrap_or_else(|| tono_core::render::stereoize(audio, doc.stereo, doc.sample_rate));
     Ok(ExportedDoc {
+        checksums: [checksum(&left), checksum(&right)],
         source,
         duration: audio.len() as f64 / doc.sample_rate as f64,
         waveform: json!(waveform),

@@ -110,3 +110,17 @@ is where that is disclosed, so the release is only as good as its notes.
    check that could not be run in the release review.
 
 By contributing you agree that your work is licensed under the [MIT License](LICENSE).
+
+## Browser audio checks
+
+Run `npm run docs:build` and `npm run docs:test` after changing synthesis.
+The recipe exporter records a checksum of each native stereo channel in
+`generated/sfx/pcm.json`. The browser test renders every catalog entry twice,
+checks both channels against the native render and reports the recipe and
+channel if they diverge. The smaller reference set compares individual bits.
+
+The catalog tests also flag sustained full-scale samples and isolated spikes.
+Music loops must join below −40 dB. For noisy ambience a larger change can be
+ordinary. Compare it with the RMS sample-to-sample change over 25 ms on
+each side, with a hard limit of −25 dB. Listen to the join on repeat before
+changing a recipe or adjusting the thresholds.

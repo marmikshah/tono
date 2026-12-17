@@ -11,7 +11,7 @@
     "docs:preview": "node scripts/preview.mjs",
     "docs:typecheck": "vue-tsc --noEmit",
     "docs:check": "npm run docs:audio && npm run docs:typecheck",
-    "docs:test": "node --experimental-strip-types --test scripts/web-audio.test.mjs scripts/document.test.mjs scripts/studio.test.mjs scripts/transport.test.mjs && node --experimental-strip-types scripts/web-engine.test.mjs"
+    "docs:test": "node --experimental-strip-types --test scripts/audio-quality.test.mjs scripts/web-audio.test.mjs scripts/document.test.mjs scripts/studio.test.mjs scripts/transport.test.mjs && node --experimental-strip-types scripts/web-engine.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",

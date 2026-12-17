@@ -1,4 +1,5 @@
 // Verify the actual shipped WebAssembly module, including every library recipe.
+import { checkChannel, pcmChecksum } from './audio-quality.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
@@ -120,12 +121,21 @@ const library = JSON.parse(await readFile(path.join(generated, 'sfx/library.json
 const bgm = JSON.parse(await readFile(path.join(generated, 'sfx/bgm.json'), 'utf8'))
 const manifest = [...starters, ...library.flatMap((entry) => entry.variants),
   ...bgm.flatMap((track) => track.variants.map((entry) => ({ ...entry, music: track })))]
+const checksums = JSON.parse(await readFile(path.join(generated, 'sfx/pcm.json'), 'utf8'))
+assert.deepEqual(Object.keys(checksums).sort(), manifest.map(entry => entry.source).sort())
 let loopCount = 0
+let frameCount = 0
 for (const entry of manifest) {
   const source = await readFile(path.join(generated, 'sfx', entry.source), 'utf8')
   const doc = JSON.parse(source)
   const audio = render(source)
   checkAudio(audio, entry.source)
+  frameCount += audio.left.length
+  for (const [index, side] of ['left', 'right'].entries()) {
+    const label = entry.source + ' ' + side
+    assert.equal(pcmChecksum(audio[side]), checksums[entry.source][index], label + ' disagrees with native PCM')
+    checkChannel(audio[side], audio.sampleRate, doc.playback?.mode === 'loop', label)
+  }
   assert.equal(audio.sampleRate, entry.sampleRate, `${entry.source}: declared sample rate`)
   assert(Math.abs(audio.left.length / audio.sampleRate - entry.duration) < 1 / audio.sampleRate + 0.000001, `${entry.source}: declared duration`)
   if (doc.playback?.mode === 'loop') {
@@ -145,7 +155,7 @@ for (const entry of manifest) {
   assert.deepEqual(audio.left, replay.left, `${entry.source}: deterministic left channel`)
   assert.deepEqual(audio.right, replay.right, `${entry.source}: deterministic right channel`)
 }
-console.log(`Verified ${fixtures.length} native/WASM equivalence fixtures and ${manifest.length} deterministic browser sounds (${loopCount} loops)`)
+console.log(`Verified ${fixtures.length} native/WASM equivalence fixtures and ${manifest.length} native-matched browser sounds (${frameCount} stereo frames, ${loopCount} loops)`)
 
 for (const starter of ['chime', 'zap', 'beat', 'blank']) {
   const project = createStarter(starter)
