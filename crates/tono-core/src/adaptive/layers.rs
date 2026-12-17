@@ -126,8 +126,7 @@ impl AdaptiveMusic {
         // ms, then releases back to unity.
         self.duck_target = (1.0 - depth).clamp(0.0, 1.0);
         let secs = release.as_secs_f32().max(1.0 / self.sample_rate as f32);
-        self.duck_coeff = 1.0 - (-1.0 / (secs * self.sample_rate as f32)).exp();
-        let attack = DUCK_ATTACK_SECS * self.sample_rate as f32;
-        self.duck_attack = 1.0 - (-1.0 / attack).exp();
+        self.duck_coeff = 1.0 - crate::dsp::one_pole(secs, self.sample_rate as f32);
+        self.duck_attack = 1.0 - crate::dsp::one_pole(DUCK_ATTACK_SECS, self.sample_rate as f32);
     }
 }

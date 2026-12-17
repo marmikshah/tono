@@ -244,6 +244,12 @@ fn frames_estimate_undershoots_by_exactly_one_frame_when_the_fraction_is_small()
         x.fract()
     );
     let (left, _) = program.render_stereo();
+    let transport = tono_core::runtime::Transport::for_program(&program);
+    assert_eq!(
+        transport.length_frames(),
+        left.len() as u64,
+        "transport must play the last frame"
+    );
     assert_eq!(
         left.len() as u64,
         program.estimates.frames + 1,

@@ -6,10 +6,9 @@
 //! host schedules commands at frames, beats, bars, markers, or sections, and
 //! the render executes them at exact frames in submission order — no Python,
 //! game loop, or OS timer ever needs to wake on a musical boundary. The
-//! callback path performs no allocation beyond first-use growth of the
-//! pre-sized scratch (see [`SCRATCH_FRAMES`]): a stinger is rendered at
-//! schedule time, so firing one mid-callback only mixes a pre-rendered
-//! buffer — no render, no allocation on the render path.
+//! callback reuses preallocated scratch (see [`SCRATCH_FRAMES`]) across
+//! arbitrary block sizes. Stingers render at schedule time, so firing one
+//! mid-callback only mixes a pre-rendered buffer.
 //!
 
 mod control;
@@ -17,7 +16,7 @@ mod playback;
 
 pub use control::PerformanceControl;
 
-use playback::{Playback, PositionChange, SongSource};
+use playback::{Playback, PositionChange};
 use std::sync::Arc;
 
 use super::oneshot::OneShot;
@@ -82,7 +81,7 @@ pub enum Command {
     SetLoopBars(u32, u32),
     /// Clear the loop.
     ClearLoop,
-    /// Master gain (ramped, click-free).
+    /// Ramped master gain. A non-finite value leaves the current ramp alone.
     SetGain(f32),
     /// Swap to a different program (crossfaded; the new program starts from
     /// its frame 0 with its own transport).
@@ -90,9 +89,9 @@ pub enum Command {
     /// Fire a one-shot over the song (already rendered — the render happened
     /// at schedule time, never on the render path).
     Stinger {
-        /// The pre-rendered interleaved stereo samples. Owning the buffer in
-        /// the command makes captures self-contained and releases it when no
-        /// queued, captured, or active stinger refers to it.
+        /// Pre-rendered interleaved stereo. A trailing unpaired sample is
+        /// ignored. Queued, captured and active stingers share the buffer
+        /// until the last reference is dropped.
         samples: Arc<[f32]>,
         /// The stinger's gain.
         gain: f32,
@@ -191,7 +190,7 @@ pub struct Performance {
     /// The master gain, ridden per frame so a gain change never clicks.
     gain: Ramp,
     /// The outgoing program's tail during a swap, with its fade-out weight.
-    fade: Option<(SongSource, Ramp)>,
+    fade: Option<(Box<Playback>, Ramp)>,
     metrics: PerformanceMetrics,
     capture: Option<Vec<TimestampedCommand>>,
     sample_rate: u32,
@@ -201,7 +200,6 @@ pub struct Performance {
     scratch_r: Vec<f32>,
     scratch_fl: Vec<f32>,
     scratch_fr: Vec<f32>,
-    scratch_e: Vec<f32>,
 }
 
 impl Performance {
@@ -223,7 +221,6 @@ impl Performance {
             scratch_r: vec![0.0; SCRATCH_FRAMES],
             scratch_fl: vec![0.0; SCRATCH_FRAMES],
             scratch_fr: vec![0.0; SCRATCH_FRAMES],
-            scratch_e: vec![0.0; SCRATCH_FRAMES * 2],
         }
     }
 
@@ -452,7 +449,7 @@ impl Performance {
     }
 
     fn restore_snapshot(&mut self, snapshot: &PerformanceSnapshot) {
-        self.gain = Ramp::new(snapshot.master_gain);
+        self.set_master_gain(snapshot.master_gain, Tween::IMMEDIATE);
         if let Some((start, end)) = snapshot.loop_range {
             self.active.transport.set_loop_frames(start, end);
         } else {
@@ -466,23 +463,37 @@ impl Performance {
         self.active.seek_frame(snapshot.position);
     }
 
+    fn set_master_gain(&mut self, gain: f32, tween: Tween) {
+        if gain.is_finite() {
+            self.gain.set(gain.clamp(0.0, 2.0), tween);
+        }
+    }
+
     /// Execute one command (at its exact frame).
     fn execute(&mut self, action: QueuedAction) {
         self.metrics.commands_executed += 1;
         match action {
             QueuedAction::Play => self.active.transport.play(),
             QueuedAction::Pause => self.active.transport.pause(),
-            QueuedAction::Position(change) => self.active.apply(change),
+            QueuedAction::Position(change) => {
+                if matches!(change, PositionChange::Stop) {
+                    self.fade = None;
+                }
+                self.active.apply(change);
+            }
             QueuedAction::ClearLoop => self.active.transport.clear_loop(),
             QueuedAction::Gain(gain) => {
-                self.gain
-                    .set(gain.clamp(0.0, 2.0), Tween::frames(GAIN_RAMP_FRAMES));
+                self.set_master_gain(gain, Tween::frames(GAIN_RAMP_FRAMES));
             }
-            QueuedAction::Swap(next) => {
-                let outgoing = std::mem::replace(&mut self.active, *next);
-                let mut weight = Ramp::new(1.0);
-                weight.set(0.0, Tween::frames(SWAP_FADE_FRAMES));
-                self.fade = Some((outgoing.source, weight));
+            QueuedAction::Swap(mut next) => {
+                // Reuse the prepared box for the outgoing transport. Its
+                // play state, loop and end still govern the fading audio.
+                std::mem::swap(&mut self.active, &mut next);
+                self.fade = next.transport.is_playing().then(|| {
+                    let mut weight = Ramp::new(1.0);
+                    weight.set(0.0, Tween::frames(SWAP_FADE_FRAMES));
+                    (next, weight)
+                });
                 self.active.transport.play();
                 self.metrics.swaps += 1;
             }
@@ -498,88 +509,56 @@ impl Performance {
     /// buffers are the pre-sized scratch fields — no allocation here.
     fn render_slice(&mut self, out: &mut [f32]) {
         let frames = out.len() / 2;
-        if self.scratch_l.len() < frames {
-            self.scratch_l.resize(frames, 0.0);
-            self.scratch_r.resize(frames, 0.0);
-            self.scratch_fl.resize(frames, 0.0);
-            self.scratch_fr.resize(frames, 0.0);
-        }
-        if self.scratch_e.len() < out.len() {
-            self.scratch_e.resize(out.len(), 0.0);
-        }
         self.active
             .fill(&mut self.scratch_l[..frames], &mut self.scratch_r[..frames]);
-        // The outgoing program's tail during a swap crossfade (rendered here;
-        // its weight advances per frame in the mix loop below).
-        if let Some((outgoing, _)) = &mut self.fade {
-            outgoing.fill(
-                &mut self.scratch_fl[..frames],
-                &mut self.scratch_fr[..frames],
-            );
-        }
-        // Stingers: pre-rendered buffers mixed straight in — no render, no
-        // allocation on this path (the render happened at schedule time).
+        // Complementary gains keep correlated sources at unity. Stop
+        // evaluating the old program on the last frame of the fade.
+        if let Some((outgoing, weight)) = &mut self.fade
+            && self.active.transport.state() != TransportState::Paused
         {
-            let stereo = &mut self.scratch_e[..out.len()];
-            stereo.fill(0.0);
-            for s in &mut self.stingers {
-                s.mix_into(stereo);
-            }
-            self.stingers.retain(|s| !s.done());
-        }
-        // The gain ramp and the swap crossfade advance per FRAME, so their
-        // trajectories are identical under any block size — a slice's length
-        // must never shape the ramp (the transport and command frames are
-        // already blocking-invariant).
-        for i in 0..frames {
-            let mut left = self.scratch_l[i];
-            let mut right = self.scratch_r[i];
-            if let Some((_, weight)) = &mut self.fade {
+            let n = frames.min(weight.remaining());
+            outgoing.fill(&mut self.scratch_fl[..n], &mut self.scratch_fr[..n]);
+            for i in 0..n {
                 let w = weight.tick();
-                left += self.scratch_fl[i] * w;
-                right += self.scratch_fr[i] * w;
+                self.scratch_l[i] = self.scratch_l[i] * (1.0 - w) + self.scratch_fl[i] * w;
+                self.scratch_r[i] = self.scratch_r[i] * (1.0 - w) + self.scratch_fr[i] * w;
             }
-            let gain = self.gain.tick();
-            out[i * 2] = (left + self.scratch_e[i * 2]) * gain;
-            out[i * 2 + 1] = (right + self.scratch_e[i * 2 + 1]) * gain;
+            if weight.at_target() {
+                self.fade = None;
+            }
         }
-        // The crossfade is over once its weight has landed on 0.
-        if self.fade.as_ref().is_some_and(|(_, w)| w.at_target()) {
-            self.fade = None;
+        // Accumulate stingers in the destination. Adding the song last
+        // preserves the original summation order without another buffer.
+        out.fill(0.0);
+        for stinger in &mut self.stingers {
+            stinger.mix_into(out);
+        }
+        self.stingers.retain(|s| !s.done());
+        for (i, frame) in out.chunks_exact_mut(2).enumerate() {
+            let gain = self.gain.tick();
+            frame[0] = (self.scratch_l[i] + frame[0]) * gain;
+            frame[1] = (self.scratch_r[i] + frame[1]) * gain;
         }
         self.metrics.frames_rendered += frames as u64;
     }
 }
 
 impl AudioSource for Performance {
-    /// Render interleaved stereo, executing due commands at their exact
-    /// frames (submission order on ties) — the block is split at command
-    /// boundaries so a command never lands early or late.
+    /// Render the half-open interval starting at the current clock. All
+    /// commands for a frame execute in submission order before its sample.
+    /// Commands at the exclusive end wait together for the next fill.
     fn fill(&mut self, out: &mut [f32]) -> usize {
+        let out = super::whole_frames(out);
         let frames = out.len() / 2;
-        let mut done = 0usize;
+        let mut done = 0;
         while done < frames {
-            let due = self
-                .queue
-                .next_at()
-                .filter(|at| *at <= self.clock + (frames - done) as u64);
-            match due {
-                Some(at) => {
-                    let at = (at.saturating_sub(self.clock) as usize).min(frames - done);
-                    if at > 0 {
-                        self.render_slice(&mut out[done * 2..(done + at) * 2]);
-                        self.clock += at as u64;
-                        done += at;
-                    }
-                    let stamped = self.queue.pop_due(self.clock).expect("front was due");
-                    self.execute(stamped.action);
-                }
-                None => {
-                    self.render_slice(&mut out[done * 2..]);
-                    self.clock += (frames - done) as u64;
-                    done = frames;
-                }
+            while let Some(stamped) = self.queue.pop_due(self.clock) {
+                self.execute(stamped.action);
             }
+            let n = self.queue.span(self.clock, frames - done);
+            self.render_slice(&mut out[done * 2..(done + n) * 2]);
+            self.clock += n as u64;
+            done += n;
         }
         frames
     }
@@ -721,7 +700,7 @@ mod tests {
         );
         assert!(matches!(
             p.playback_at(16).source,
-            SongSource::Stream { .. }
+            playback::SongSource::Stream { .. }
         ));
         assert!(Arc::ptr_eq(&p.playback_at(16).program, &target));
     }
@@ -742,6 +721,21 @@ mod tests {
         assert!(audio[..frames * 2].iter().any(|&x| x != 0.0));
         assert!(audio[frames * 2..].iter().all(|&x| x == 0.0));
         assert_eq!(p.transport().state(), TransportState::Stopped);
+    }
+
+    #[test]
+    fn commands_at_the_exclusive_end_wait_together() {
+        let mut p = Performance::new(demo_program());
+        p.schedule(Command::Play, At::Immediate).unwrap();
+        p.schedule(Command::Pause, At::Frame(17)).unwrap();
+        p.schedule(Command::Play, At::Frame(17)).unwrap();
+        p.fill(&mut [0.0; 34]);
+        p.fill(&mut []);
+        assert_eq!(p.queue_depth(), 2);
+        assert_eq!(p.transport().state(), TransportState::Playing);
+        p.fill(&mut [0.0; 2]);
+        assert_eq!(p.metrics().commands_executed, 3);
+        assert_eq!(p.transport().position_frames(), 18);
     }
 
     #[test]
@@ -857,6 +851,50 @@ mod tests {
     }
 
     #[test]
+    fn nonfinite_gain_controls_do_not_poison_a_running_ramp() {
+        let program = demo_program();
+        let play = |invalid: bool| {
+            let mut p = Performance::new(program.clone());
+            p.schedule(Command::Play, At::Immediate).unwrap();
+            p.schedule(Command::SetGain(0.25), At::Frame(32)).unwrap();
+            if invalid {
+                for (i, value) in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY]
+                    .into_iter()
+                    .enumerate()
+                {
+                    p.schedule(Command::SetGain(value), At::Frame(33 + i as u64))
+                        .unwrap();
+                }
+            }
+            let audio = fill_all(&mut p, 1024, 37);
+            let mut snapshot = p.snapshot();
+            snapshot.master_gain = f32::NAN;
+            p.apply_snapshot(&snapshot);
+            assert_eq!(p.snapshot().master_gain, 0.25);
+            audio
+        };
+        assert_eq!(play(true), play(false));
+    }
+
+    #[test]
+    fn an_incomplete_stinger_frame_does_not_keep_the_voice_alive() {
+        let mut p = Performance::new(demo_program());
+        let samples: Arc<[f32]> = Arc::from([0.2, 0.4, 0.9]);
+        p.schedule(
+            Command::Stinger {
+                samples: samples.clone(),
+                gain: 1.0,
+            },
+            At::Immediate,
+        )
+        .unwrap();
+        let mut block = [f32::NAN; 5];
+        assert_eq!(p.fill(&mut block), 2);
+        assert_eq!(block, [0.2, 0.4, 0.0, 0.0, 0.0]);
+        assert_eq!(Arc::strong_count(&samples), 1);
+    }
+
+    #[test]
     fn stinger_fires_on_the_exact_beat() {
         let program = demo_program();
         let stinger = stinger_doc();
@@ -886,6 +924,37 @@ mod tests {
             .any(|(a, b)| (a - b).abs() > 1e-6);
         assert!(diverges, "the mix at the beat carries the stinger");
         assert_eq!(p.metrics().stingers_fired, 1);
+    }
+
+    #[test]
+    fn swapping_a_signal_onto_itself_does_not_double_its_level() {
+        let program = other_program();
+        let reference = bounce_interleaved(&program);
+        let n = SWAP_FADE_FRAMES as usize + 17;
+        assert!(reference[..2 * n].iter().any(|x| x.abs() > 0.01));
+        for state in [None, Some(Command::Play), Some(Command::Pause)] {
+            let mut p = Performance::new(program.clone());
+            if let Some(command) = state {
+                p.schedule(command, At::Immediate).unwrap();
+            }
+            p.swap_to(program.clone(), At::Immediate).unwrap();
+            let actual = fill_all(&mut p, n, 137);
+            for (i, (a, b)) in actual.iter().zip(&reference).enumerate() {
+                assert!((a - b).abs() <= f32::EPSILON, "sample {i}: {a} vs {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn swapping_a_paused_program_cannot_restart_its_tail() {
+        let target = other_program();
+        let mut p = Performance::new(demo_program());
+        p.schedule(Command::Play, At::Immediate).unwrap();
+        p.schedule(Command::Pause, At::Frame(300)).unwrap();
+        p.swap_to(target.clone(), At::Frame(420)).unwrap();
+        let actual = fill_all(&mut p, 1700, 313);
+        let reference = bounce_interleaved(&target);
+        assert_eq!(bits(&actual[840..]), bits(&reference[..actual.len() - 840]));
     }
 
     #[test]

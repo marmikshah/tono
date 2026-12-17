@@ -43,9 +43,18 @@ impl<A> Timeline<A> {
         seq
     }
 
-    /// The frame of the earliest queued action.
-    pub(crate) fn next_at(&self) -> Option<u64> {
-        self.items.front().map(|e| e.at)
+    /// After draining due events, render up to the next timestamp or the
+    /// scratch limit. Clamp before narrowing so a distant u64 event cannot
+    /// turn into a zero-length span on 32-bit targets.
+    pub(crate) fn span(&self, now: u64, remaining: usize) -> usize {
+        let limit = remaining.min(super::SCRATCH_FRAMES);
+        match self.items.front() {
+            Some(next) => {
+                debug_assert!(next.at > now);
+                (next.at - now).min(limit as u64) as usize
+            }
+            None => limit,
+        }
     }
 
     /// Take the earliest action if it is due at `now`.
