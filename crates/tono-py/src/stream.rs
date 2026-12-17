@@ -26,7 +26,7 @@ use tono_core::patch::Patch as CorePatch;
 use tono_core::presets;
 use tono_core::runtime::{Engine as CoreEngine, Mixer, PatchId, SourceId, Spawn, spsc};
 
-use crate::output::{OutputThreads, RING_FRAMES, lock};
+use crate::output::{OutputThreads, lock, queue_size};
 type Shared = crate::output::Shared<Mixer>;
 
 /// Coerce a Python note argument — an `int` (MIDI 0..=127) or a name string
@@ -81,6 +81,7 @@ struct Engine {
     /// The shared SFX sub-engine inside the mix — patch triggers play here.
     sfx: SourceId,
     sample_rate: u32,
+    ring_frames: usize,
     _output: OutputThreads,
 }
 
@@ -89,8 +90,9 @@ impl Engine {
     /// Open an engine on the default output device. `sample_rate` defaults to the
     /// device's native rate.
     #[new]
-    #[pyo3(signature = (sample_rate=None))]
-    fn new(sample_rate: Option<u32>) -> PyResult<Self> {
+    #[pyo3(signature = (sample_rate=None, *, ring_frames=None))]
+    fn new(sample_rate: Option<u32>, ring_frames: Option<i64>) -> PyResult<Self> {
+        let ring_frames = queue_size(ring_frames)?;
         let sample_rate = match sample_rate {
             // The same range SoundDoc::validate enforces — a 0 Hz engine only
             // produces NaN/silence later.
@@ -105,13 +107,14 @@ impl Engine {
 
         let mut mixer = Mixer::new(sample_rate);
         let sfx = mixer.add(CoreEngine::new(sample_rate));
-        let (pump, renderer) = spsc(mixer, RING_FRAMES);
+        let (pump, renderer) = spsc(mixer, ring_frames);
         let shared: Shared = Arc::new(Mutex::new(pump));
-        let output = OutputThreads::start(shared.clone(), renderer, sample_rate)?;
+        let output = OutputThreads::start(shared.clone(), renderer, sample_rate, ring_frames)?;
         Ok(Engine {
             shared,
             sfx,
             sample_rate,
+            ring_frames,
             _output: output,
         })
     }
@@ -120,6 +123,24 @@ impl Engine {
     #[getter]
     fn sample_rate(&self) -> u32 {
         self.sample_rate
+    }
+
+    /// Capacity of the live stereo queue. Defaults to 4096 frames.
+    #[getter]
+    fn ring_frames(&self) -> usize {
+        self.ring_frames
+    }
+
+    /// Frames ready for the output device. Excludes device-side latency.
+    #[getter]
+    fn buffered_frames(&self) -> usize {
+        lock(&self.shared).buffered_frames()
+    }
+
+    /// Total frames replaced with silence because the queue was empty.
+    #[getter]
+    fn underrun_frames(&self) -> usize {
+        lock(&self.shared).underrun_frames()
     }
 
     /// Add a factory-preset instrument to the mix (e.g. `"warm_lead"`,

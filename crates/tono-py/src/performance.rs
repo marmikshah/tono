@@ -25,7 +25,7 @@ use tono_core::runtime::{
 };
 
 use crate::convert::TonoError;
-use crate::output::{OutputThreads, RING_FRAMES, lock};
+use crate::output::{OutputThreads, lock, queue_size};
 use crate::program::Program;
 use crate::stream::parse_doc;
 
@@ -212,6 +212,7 @@ fn resolve_at(at: Option<&Bound<'_, PyAny>>) -> PyResult<At> {
 struct Performance {
     shared: crate::output::Shared<CorePerformance>,
     sample_rate: u32,
+    ring_frames: usize,
     output: Option<OutputThreads>,
     headless: bool,
 }
@@ -236,13 +237,15 @@ impl Performance {
     /// other value is a ValueError; recompile the program instead). With
     /// `headless=True` no device is opened and `fill` renders manually.
     #[new]
-    #[pyo3(signature = (program, sample_rate=None, headless=false))]
+    #[pyo3(signature = (program, sample_rate=None, headless=false, *, ring_frames=None))]
     fn new(
         py: Python<'_>,
         program: PyRef<'_, Program>,
         sample_rate: Option<u32>,
         headless: bool,
+        ring_frames: Option<i64>,
     ) -> PyResult<Self> {
+        let ring_frames = queue_size(ring_frames)?;
         let program = program.shared();
         let program_rate = program.doc.sample_rate;
         match sample_rate {
@@ -262,7 +265,7 @@ impl Performance {
         }
 
         let perf = py.detach(|| CorePerformance::new(program));
-        let (pump, renderer) = spsc(perf, RING_FRAMES);
+        let (pump, renderer) = spsc(perf, ring_frames);
         let shared = Arc::new(Mutex::new(pump));
         let output = if headless {
             None
@@ -271,12 +274,14 @@ impl Performance {
                 shared.clone(),
                 renderer,
                 program_rate,
+                ring_frames,
             )?)
         };
         Ok(Self {
             shared,
             sample_rate: program_rate,
             output,
+            ring_frames,
             headless,
         })
     }
@@ -285,6 +290,24 @@ impl Performance {
     #[getter]
     fn sample_rate(&self) -> u32 {
         self.sample_rate
+    }
+
+    /// Capacity of the live stereo queue. Defaults to 4096 frames.
+    #[getter]
+    fn ring_frames(&self) -> usize {
+        self.ring_frames
+    }
+
+    /// Frames ready for the output device. Excludes device-side latency.
+    #[getter]
+    fn buffered_frames(&self) -> usize {
+        lock(&self.shared).buffered_frames()
+    }
+
+    /// Total frames replaced with silence because the queue was empty.
+    #[getter]
+    fn underrun_frames(&self) -> usize {
+        lock(&self.shared).underrun_frames()
     }
 
     /// The transport state: "playing", "paused", or "stopped". Reads the
