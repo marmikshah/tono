@@ -43,6 +43,9 @@ incremental sequence rendering and live playback diagnostics.
   delay or stereo widening just as the offline player does.
 - `Engine::spawn_prepared` refuses voices from a different engine, including
   when both engines load a patch into the same slot at the same sample rate.
+  Bevy games should update `bevy_tono` to 0.8 before resolving `tono-core`
+  1.13. The 0.7 plugin prepares voices on a separate engine, which can
+  leave sound effects silent.
 - Engine patch, parameter, layer and instance handles now belong to their
   creating engine. Source and custom bus handles belong to their creating mixer.
 - Program and document hashes now use sorted JSON keys even when a downstream
