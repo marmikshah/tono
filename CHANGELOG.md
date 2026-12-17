@@ -17,6 +17,8 @@ Design decisions live in [docs/adr/](docs/adr/README.md).
 - Rust hosts can monitor queued stereo frames with `Pump::buffered_frames`
   and `Renderer::buffered_frames`. `Pump::underrun_frames` counts frames
   replaced with silence when the ring runs dry.
+- Python `Engine` and `Performance` accept `ring_frames` and expose the queue
+  depth and underrun count. The default remains 4,096 stereo frames.
 - The mixer, live sources and speaker adapter reuse preallocated scratch even
   on the first or an oversized callback.
 - `speaker::play_doc` buffers and repeats the rendered sound, including its

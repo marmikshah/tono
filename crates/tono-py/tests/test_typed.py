@@ -1014,6 +1014,28 @@ def test_performance_at_and_arg_errors() -> None:
             pass
 
 
+def test_live_queue_settings() -> None:
+    program = performance_program()
+    for size in (-1, 0, 63, 65537):
+        for create in (lambda: tono.Engine(ring_frames=size),
+                       lambda: tono.Performance(program, ring_frames=size)):
+            try:
+                create()
+                raise AssertionError("bad queue size reached the device")
+            except ValueError as exc:
+                assert "ring_frames" in str(exc)
+    with tono.Performance(program, headless=True) as p:
+        assert p.ring_frames == 4096
+        p.play()
+        reference = p.fill(4097)
+    for size in (64, 513, 1024, 65536):
+        with tono.Performance(program, headless=True, ring_frames=size) as p:
+            assert p.ring_frames == size
+            p.play()
+            assert np.array_equal(p.fill(4097), reference)
+            assert p.buffered_frames == p.underrun_frames == 0
+
+
 def test_performance_live_constructor() -> None:
     program = performance_program()
     # Wrong arg types fail before any device is touched.
@@ -1081,5 +1103,6 @@ if __name__ == "__main__":
     test_performance_snapshot_round_trip()
     test_performance_context_manager_and_transport_properties()
     test_performance_at_and_arg_errors()
+    test_live_queue_settings()
     test_performance_live_constructor()
     print("all typed-API checks passed")

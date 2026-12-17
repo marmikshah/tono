@@ -159,3 +159,23 @@ queue the samples for playback.
 More: [runtime API](https://docs.rs/tono-core/latest/tono_core/runtime/index.html),
 [patch API](https://docs.rs/tono-core/latest/tono_core/patch/index.html),
 and [a parameterized impact patch](https://github.com/marmikshah/tono/blob/master/crates/tono-core/tests/fixtures/parametric-impact.patch.json).
+
+## Tune Python playback latency
+
+Both `tono.Engine` and `tono.Performance` accept the keyword `ring_frames`.
+Choose 64 to 65,536 stereo frames, large enough for at least one device
+callback plus time for the producer to run. The default is 4,096.
+At 48 kHz a full 1,024-frame queue holds 21.3 ms of audio. The device adds
+its own latency.
+
+```python
+import tono
+
+engine = tono.Engine(ring_frames=1024)
+print(1000 * engine.buffered_frames / engine.sample_rate, "ms queued")
+print(engine.underrun_frames, "missing frames since startup")
+```
+
+Sample the counters periodically in your game loop. If the underrun count
+increases under load, try a larger queue. A headless performance bypasses
+the queue and reports zero for both counters.

@@ -52,7 +52,10 @@ def test_live_engine_if_device_available() -> None:
     # should fail this test.
     requested_rate = 48000 if sys.platform == "darwin" else engine.sample_rate
     del engine
-    engine = tono.Engine(requested_rate)
+    engine = tono.Engine(requested_rate, ring_frames=1024)
+    assert engine.ring_frames == 1024
+    assert 0 <= engine.buffered_frames <= engine.ring_frames
+    assert engine.underrun_frames >= 0
     assert engine.sample_rate == requested_rate
     engine.load_patch((FIXTURES / "parametric-impact.patch.json").read_text()).trigger(
         hardness=0.2, size=0.3
