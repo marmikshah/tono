@@ -27,6 +27,24 @@ for a quick execution check). Compare timings on the same hardware and
 feature set. `runtime/ring_roundtrip_512` measures a pump and drain on one
 thread. Device latency and scheduler delays require separate measurements.
 
+Core pull requests run the base and candidate on one CI runner. See the
+**benchmark** job summary for changes in mean time. It flags differences
+of at least 5% when Criterion confidence intervals are disjoint. This is a
+report only. The artifact includes both sets of measurements. Run the same
+comparison locally from two checkouts with separate output directories.
+
+```sh
+# In the base checkout, then in the candidate checkout
+CRITERION_HOME=/tmp/tono-base cargo bench --locked -p tono-core --bench render
+CRITERION_HOME=/tmp/tono-candidate cargo bench --locked -p tono-core --bench render
+python3 scripts/benchmark_report.py /tmp/tono-base /tmp/tono-candidate
+```
+
+The piano chord benchmarks separate graph preparation from the cost of a
+64, 128 or 512 frame callback. For a manual run, select the benchmark input
+in the CI workflow. It compares the chosen branch against the default branch
+or its previous commit when both point to the same revision.
+
 ## Checking audio changes
 
 ```sh
