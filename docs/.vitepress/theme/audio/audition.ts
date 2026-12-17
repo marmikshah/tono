@@ -27,7 +27,7 @@ export function createAudition() {
   }
   function play(pair: RenderedAudio[], selected: number, level: number) {
     stop();
-    const ctx = context ??= new AudioContext();
+    const ctx = (context ??= new AudioContext());
     const ready = ctx.resume();
     voices = pair.map((audio, index) => {
       const buffer = ctx.createBuffer(2, audio.left.length, audio.sampleRate);
@@ -45,8 +45,13 @@ export function createAudition() {
     return ready;
   }
   return {
-    play, mix, stop,
+    play,
+    mix,
+    stop,
     elapsed: () => Math.max(0, (context?.currentTime ?? 0) - start),
-    dispose() { stop(); void context?.close(); },
+    dispose() {
+      stop();
+      void context?.close();
+    },
   };
 }

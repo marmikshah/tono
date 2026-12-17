@@ -14,5 +14,11 @@ watch(() => props.index, draw);
     <canvas ref="canvas" width="320" height="180" class="scene" aria-hidden="true" />
 </template>
 <style scoped>
-.scene { display: block; width: 100%; height: 100%; object-fit: cover; image-rendering: pixelated; }
+.scene {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    image-rendering: pixelated;
+}
 </style>
