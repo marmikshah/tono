@@ -115,6 +115,33 @@ fn bench_fx_chain(c: &mut Criterion) {
     });
 }
 
+/// Separate graph construction from the cost of a single live callback.
+/// Start each callback with four sounding notes, including small device blocks.
+fn bench_chord(c: &mut Criterion) {
+    let chord = doc(
+        r#"{ "name":"chord", "duration":0.5, "sample_rate":48000, "engine":5,
+        "root":{"type":"seq","bpm":120,"steps_per_beat":4,"wave":"piano",
+        "env":{"a":0.002,"s":0.7,"r":0.02},
+        "notes":[{"step":0,"len":4,"pitch":"C4"},{"step":0,"len":4,"pitch":"E4"},
+                 {"step":0,"len":4,"pitch":"G4"},{"step":0,"len":4,"pitch":"B4"}]}}"#,
+    );
+    c.bench_function("streaming/chord_prepare", |b| {
+        b.iter(|| StreamGraph::try_from_doc(black_box(&chord)).unwrap())
+    });
+    let mut start = StreamGraph::try_from_doc(&chord).unwrap();
+    start.fill(&mut [0.0; 256]);
+    for frames in [64, 128, 512] {
+        let mut block = vec![0.0; frames];
+        c.bench_function(&format!("streaming/chord_fill_{frames}"), |b| {
+            b.iter_batched_ref(
+                || start.clone(),
+                |graph| graph.fill(black_box(&mut block)),
+                BatchSize::SmallInput,
+            )
+        });
+    }
+}
+
 fn bench_stream_fill(c: &mut Criterion) {
     const BLOCK: usize = 512;
     let doc = streamable();
@@ -305,6 +332,7 @@ criterion_group!(
     bench_seq_piano,
     bench_fx_chain,
     bench_stream_fill,
+    bench_chord,
     bench_compile_song,
     bench_performance_fill,
     bench_stems_8,

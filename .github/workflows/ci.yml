@@ -173,16 +173,55 @@ jobs:
         run: |
           python -c 'import json, os; assert all(job["result"] == "success" or (name == "stable" and job["result"] == "skipped") for name, job in json.loads(os.environ["RESULTS"]).items()), os.environ["RESULTS"]'
   benchmark:
-    if: github.event_name == 'workflow_dispatch' && inputs.bench
+    if: (github.event_name == 'pull_request' && !github.event.pull_request.draft) || (github.event_name == 'workflow_dispatch' && inputs.bench)
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Choose the comparison commit
+        id: base
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          base="${PR_BASE:-$(git rev-parse "origin/$DEFAULT_BRANCH")}"
+          if [[ -n "$PR_BASE" ]] && git diff --quiet "$base" HEAD -- crates/tono-core Cargo.toml Cargo.lock rust-toolchain.toml "scripts/*benchmark*.py" .github/workflows/ci.yml; then
+            exit 0
+          fi
+          if [[ "$base" == "$(git rev-parse HEAD)" ]]; then
+            base=$(git rev-parse HEAD^)
+          fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@v2
-      - run: cargo bench --locked -p tono-core 2>&1 | tee bench.txt
+        if: steps.base.outputs.sha
+      - name: Run both revisions on this runner
+        if: steps.base.outputs.sha
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          set -eo pipefail
+          python3 -m unittest discover -s scripts -p test_benchmark_report.py
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          mkdir -p reports
+          run_suite() {
+            local source=$1 variant=$2
+            local dest="$GITHUB_WORKSPACE/reports/$variant"
+            mkdir -p "$dest"
+            (cd "$source" && CRITERION_HOME="$dest" cargo bench --locked -p tono-core --bench render -- \
+              --noplot --warm-up-time 1 --measurement-time 3 --sample-size 30) 2>&1 | tee "$dest/bench.txt"
+          }
+          run_suite "$RUNNER_TEMP/base" base
+          run_suite "$GITHUB_WORKSPACE" candidate
+          python3 scripts/benchmark_report.py reports/base reports/candidate | tee reports/summary.md
+          echo >> reports/summary.md
+          echo "Compared $BASE to $GITHUB_SHA on the same runner." >> reports/summary.md
+          cat reports/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
+        if: always() && steps.base.outputs.sha
         with:
           name: criterion-report
-          path: |
-            bench.txt
-            target/criterion
+          path: reports
           retention-days: 30
