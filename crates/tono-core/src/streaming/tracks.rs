@@ -1,7 +1,7 @@
 //! The `tracks` mixer, block by block. Per block, in stages that keep every
 //! per-sample value a function of the absolute bus position plus state that
-//! advances in order, so the bounce and a stream at any host
-//! block size produce the same bytes:
+//! advances in order, so a bounce and a stream produce the same bytes
+//! at any host block size:
 //!
 //! 1. Each track's graph is evaluated for its local samples `p - at` (a
 //!    track contributes nothing before its `at`, and its graph is not
@@ -11,7 +11,7 @@
 //!    source's positioned post-fader signal (raw × gain fader, pre-pan).
 //! 3. Each track's post-fader contribution pans onto its destination (the
 //!    master bus or its named bus) plus a scaled copy per send, in track
-//!    declaration order. The bounce captures per-layer stats and stems here.
+//!    declaration order. The bounce captures per-layer stats or stems here.
 //! 4. Each bus's insert chain processes its block per channel (a reverb gets
 //!    the 0/23 decorrelated-tails spread), then the return fader lands on the
 //!    master bus, in bus declaration order.
@@ -23,7 +23,7 @@
 
 use super::source::{Src, try_src};
 use super::{CHUNK, Ctx, EffectChain, UNITY_PITCH};
-use crate::dsl::{AutoTarget, Node, SoundDoc};
+use crate::dsl::{AutoTarget, Bus, Node, SoundDoc, Track};
 use crate::dsp::layer_stream_key;
 use crate::render::{
     LaneCursor, LayerStats, Stem, TracksRender, pan_gains, track_native_stereo, track_stream_seed,
@@ -56,8 +56,6 @@ struct TrackStream {
     /// Main-output destination: `None` = the master bus, `Some(bi)` = bus
     /// `bi`. A dangling `bus` id resolves to the master.
     dest: Option<usize>,
-    /// The authored bus id, reported on the track's stem.
-    bus_id: Option<String>,
     /// Resolved post-fader sends `(bus index, amount)`; dangling sends are
     /// dropped at build.
     sends: Vec<(usize, f32)>,
@@ -104,34 +102,27 @@ impl StereoChain {
 /// One mix bus: its insert chain and the return fader.
 #[derive(Clone)]
 struct BusStream {
-    id: String,
     chain: StereoChain,
     gain: f32,
 }
 
 /// Per-layer contribution accumulators (post fader/pan/offset/duck, pre
 /// bus/master), measured over the whole timeline.
-#[derive(Clone)]
-struct LayerAcc {
-    id: String,
-    mute: bool,
+#[derive(Clone, Copy, Default)]
+pub(super) struct LayerAcc {
     peak: f32,
     energy: f64,
 }
 
-/// The bounce's stem capture: every track's positioned contribution and
-/// every bus's processed return, over the whole document.
-#[derive(Clone)]
-struct StemBufs {
-    tracks: Vec<(Vec<f32>, Vec<f32>)>,
-    buses: Vec<(Vec<f32>, Vec<f32>)>,
-}
-
-/// The bounce-only measurements taken in the mix pass.
-#[derive(Clone)]
-struct Capture {
-    layers: Vec<LayerAcc>,
-    stems: Option<StemBufs>,
+/// Optional output borrowed for one block. The live mixer never owns
+/// offline measurements, stem metadata or full-length output planes.
+pub(super) enum Capture<'a> {
+    Live,
+    Levels(&'a mut [LayerAcc]),
+    Stems {
+        tracks: &'a mut [Stem],
+        buses: &'a mut [Stem],
+    },
 }
 
 /// The `tracks` mixer — see the module docs for the pipeline.
@@ -148,33 +139,26 @@ pub(crate) struct StreamTracks {
     bus_l: Vec<Vec<f32>>,
     bus_r: Vec<Vec<f32>>,
     sr: u32,
-    capture: Option<Capture>,
 }
 
 impl StreamTracks {
-    /// Build the mixer for a `tracks` document, or `None` if the context
-    /// refuses a part ([`StreamGraph::blockers`](super::StreamGraph::blockers)
-    /// reports the same failures with their track/bus context). The bounce
-    /// records layer stats or captures the pre-master stems.
-    pub(crate) fn build(doc: &SoundDoc, ctx: &Ctx, stems: bool) -> Option<Self> {
-        let Node::Tracks {
-            tracks,
-            master,
-            buses,
-        } = &doc.root
-        else {
-            return None;
-        };
+    /// Resolve routing once. A stem export passes an empty master chain.
+    pub(super) fn build(
+        tracks: &[Track],
+        buses: &[Bus],
+        master: &[Node],
+        seed: u64,
+        ctx: &Ctx,
+    ) -> Option<Self> {
         let sr = ctx.sr;
         let n = ctx.n;
 
         let bus_index = |id: &str| buses.iter().position(|b| b.id == id);
         let mut out_tracks = Vec::with_capacity(tracks.len());
         let mut links = Vec::new();
-        let mut layers = Vec::with_capacity(tracks.len());
         for (ti, t) in tracks.iter().enumerate() {
             let layer_id = t.layer_id(ti);
-            let base = track_stream_seed(doc.seed, layer_stream_key(&layer_id));
+            let base = track_stream_seed(seed, layer_stream_key(&layer_id));
             let off = ((t.at.max(0.0) * sr as f32).round() as usize).min(n);
             let voice = if t.mute {
                 Voice::Muted
@@ -208,12 +192,6 @@ impl StreamTracks {
                     amount: sc.amount,
                 });
             }
-            layers.push(LayerAcc {
-                id: layer_id,
-                mute: t.mute,
-                peak: 0.0,
-                energy: 0.0,
-            });
             out_tracks.push(TrackStream {
                 voice,
                 off,
@@ -223,7 +201,6 @@ impl StreamTracks {
                 gain_lane: LaneCursor::build(&t.automation, AutoTarget::Gain, t.gain),
                 pan_lane: LaneCursor::build(&t.automation, AutoTarget::Pan, t.pan),
                 dest: t.bus.as_deref().and_then(bus_index),
-                bus_id: t.bus.clone(),
                 sends: t
                     .sends
                     .iter()
@@ -235,26 +212,15 @@ impl StreamTracks {
             .iter()
             .map(|b| {
                 Some(BusStream {
-                    id: b.id.clone(),
                     chain: StereoChain::build(&b.effects, ctx)?,
                     gain: if b.gain.is_finite() { b.gain } else { 1.0 },
                 })
             })
             .collect::<Option<_>>()?;
-        // Stems end at the bus returns, before the master inserts.
-        let master = StereoChain::build(if stems { &[] } else { master }, ctx)?;
+        let master = StereoChain::build(master, ctx)?;
         let n_tracks = out_tracks.len();
         let n_buses = buses.len();
         let block = || vec![0.0f32; CHUNK];
-        let capture = ctx.offline.then(|| Capture {
-            layers,
-            stems: stems.then(|| StemBufs {
-                tracks: (0..n_tracks)
-                    .map(|_| (vec![0.0; n], vec![0.0; n]))
-                    .collect(),
-                buses: (0..n_buses).map(|_| (vec![0.0; n], vec![0.0; n])).collect(),
-            }),
-        });
         Some(StreamTracks {
             tracks: out_tracks,
             links,
@@ -265,19 +231,19 @@ impl StreamTracks {
             bus_l: (0..n_buses).map(|_| block()).collect(),
             bus_r: (0..n_buses).map(|_| block()).collect(),
             sr,
-            capture,
         })
     }
 
     /// Mix the bus samples `t0..t0 + out_l.len()` into `out_l`/`out_r`,
     /// advancing every carried state. `pitch` is the live pitch scale per
     /// sample (1.0 = as authored; the bounce).
-    pub(crate) fn process(
+    pub(super) fn process(
         &mut self,
         out_l: &mut [f32],
         out_r: &mut [f32],
         t0: usize,
         pitch: &[f32],
+        mut capture: Capture<'_>,
     ) {
         let len = out_l.len();
         debug_assert!(out_r.len() == len && pitch.len() == len);
@@ -387,13 +353,16 @@ impl StreamTracks {
                     self.bus_l[*bi][j] += la * amount;
                     self.bus_r[*bi][j] += ra * amount;
                 }
-                if let Some(cap) = &mut self.capture {
-                    let acc = &mut cap.layers[i];
-                    acc.peak = acc.peak.max(la.abs()).max(ra.abs());
-                    acc.energy += (la * la + ra * ra) as f64;
-                    if let Some(stems) = &mut cap.stems {
-                        stems.tracks[i].0[p] = la;
-                        stems.tracks[i].1[p] = ra;
+                match &mut capture {
+                    Capture::Live => {}
+                    Capture::Levels(levels) => {
+                        let acc = &mut levels[i];
+                        acc.peak = acc.peak.max(la.abs()).max(ra.abs());
+                        acc.energy += (la * la + ra * ra) as f64;
+                    }
+                    Capture::Stems { tracks, .. } => {
+                        tracks[i].left[p] = la;
+                        tracks[i].right[p] = ra;
                     }
                 }
             }
@@ -404,15 +373,16 @@ impl StreamTracks {
             let bl = &mut self.bus_l[bi][..len];
             let br = &mut self.bus_r[bi][..len];
             b.chain.process(bl, br);
-            if let Some(stems) = self.capture.as_mut().and_then(|c| c.stems.as_mut()) {
+            if let Capture::Stems { buses, .. } = &mut capture {
                 for j in 0..len {
-                    stems.buses[bi].0[t0 + j] = bl[j] * b.gain;
-                    stems.buses[bi].1[t0 + j] = br[j] * b.gain;
+                    buses[bi].left[t0 + j] = bl[j] * b.gain;
+                    buses[bi].right[t0 + j] = br[j] * b.gain;
                 }
-            }
-            for j in 0..len {
-                out_l[j] += bl[j] * b.gain;
-                out_r[j] += br[j] * b.gain;
+            } else {
+                for j in 0..len {
+                    out_l[j] += bl[j] * b.gain;
+                    out_r[j] += br[j] * b.gain;
+                }
             }
         }
         // 5. The master chain.
@@ -432,102 +402,98 @@ impl StreamTracks {
         }
         self.master.set_cutoff(scale);
     }
+}
 
-    /// The bounce's measurements once the whole document has been mixed:
-    /// per-layer stats, and the stems when they were captured. `n` is the
-    /// document length the RMS is taken over.
-    fn finish(self, n: usize) -> (Vec<LayerStats>, Option<Vec<Stem>>) {
-        let Some(cap) = self.capture else {
-            return (Vec::new(), None);
-        };
-        let total: f64 = cap.layers.iter().map(|l| l.energy).sum();
-        let layers = cap
-            .layers
-            .iter()
-            .map(|l| {
-                if l.mute {
-                    return LayerStats {
-                        id: l.id.clone(),
-                        peak_dbfs: -180.0,
-                        rms_dbfs: -180.0,
-                        energy_pct: 0.0,
-                        mute: true,
-                    };
-                }
-                // RMS over the whole timeline (both channels), so layers
-                // compare fairly regardless of where `at` placed them.
-                let rms = ((l.energy / (2 * n) as f64) as f32).sqrt();
-                LayerStats {
-                    id: l.id.clone(),
-                    peak_dbfs: crate::dsp::dbfs(l.peak),
-                    rms_dbfs: crate::dsp::dbfs(rms),
-                    energy_pct: if total > 0.0 {
-                        ((l.energy / total) * 100.0) as f32
-                    } else {
-                        0.0
-                    },
-                    mute: false,
-                }
-            })
-            .collect();
-        let stems = cap.stems.map(|bufs| {
-            let mut stems = Vec::with_capacity(bufs.tracks.len() + bufs.buses.len());
-            for ((left, right), (t, l)) in bufs
-                .tracks
-                .into_iter()
-                .zip(self.tracks.iter().zip(&cap.layers))
-            {
-                stems.push(Stem {
-                    id: l.id.clone(),
-                    is_bus: false,
-                    bus: t.bus_id.clone(),
-                    left,
-                    right,
-                });
+/// RMS covers the entire timeline so offsets and rests count as silence.
+fn layer_stats(tracks: &[Track], levels: &[LayerAcc], n: usize) -> Vec<LayerStats> {
+    let total: f64 = levels.iter().map(|l| l.energy).sum();
+    tracks
+        .iter()
+        .zip(levels)
+        .enumerate()
+        .map(|(i, (track, level))| {
+            let rms = ((level.energy / (2 * n) as f64) as f32).sqrt();
+            LayerStats {
+                id: track.layer_id(i),
+                peak_dbfs: crate::dsp::dbfs(level.peak),
+                rms_dbfs: crate::dsp::dbfs(rms),
+                energy_pct: if total > 0.0 {
+                    ((level.energy / total) * 100.0) as f32
+                } else {
+                    0.0
+                },
+                mute: track.mute,
             }
-            for ((left, right), b) in bufs.buses.into_iter().zip(&self.buses) {
-                stems.push(Stem {
-                    id: format!("bus:{}", b.id),
-                    is_bus: true,
-                    bus: None,
-                    left,
-                    right,
-                });
-            }
-            stems
-        });
-        (layers, stems)
-    }
+        })
+        .collect()
 }
 
 /// Bounce the stereo bus and layer stats before the output stage.
 pub(crate) fn mix_offline(doc: &SoundDoc) -> Option<TracksRender> {
+    let Node::Tracks {
+        tracks,
+        buses,
+        master,
+    } = &doc.root
+    else {
+        return None;
+    };
     let ctx = Ctx::offline(doc.sample_rate, doc.frame_count());
-    let mut mix = StreamTracks::build(doc, &ctx, false)?;
+    let mut mix = StreamTracks::build(tracks, buses, master, doc.seed, &ctx)?;
+    let mut levels = vec![LayerAcc::default(); tracks.len()];
     let (mut left, mut right) = (vec![0.0; ctx.n], vec![0.0; ctx.n]);
     for (i, (l, r)) in left
         .chunks_mut(CHUNK)
         .zip(right.chunks_mut(CHUNK))
         .enumerate()
     {
-        mix.process(l, r, i * CHUNK, &UNITY_PITCH[..l.len()]);
+        mix.process(
+            l,
+            r,
+            i * CHUNK,
+            &UNITY_PITCH[..l.len()],
+            Capture::Levels(&mut levels),
+        );
     }
-    let (layers, _) = mix.finish(ctx.n);
     Some(TracksRender {
         left,
         right,
-        layers,
+        layers: layer_stats(tracks, &levels, ctx.n),
     })
 }
 
-/// Only the stems need full-length storage. Discard the master sum as we go.
+/// Write directly to the returned stems, in track order then bus order.
 pub(crate) fn mix_stems(doc: &SoundDoc) -> Option<Vec<Stem>> {
+    let Node::Tracks { tracks, buses, .. } = &doc.root else {
+        return None;
+    };
     let ctx = Ctx::offline(doc.sample_rate, doc.frame_count());
-    let mut mix = StreamTracks::build(doc, &ctx, true)?;
+    let mut mix = StreamTracks::build(tracks, buses, &[], doc.seed, &ctx)?;
+    let stem = |id, is_bus, bus| Stem {
+        id,
+        is_bus,
+        bus,
+        left: vec![0.0; ctx.n],
+        right: vec![0.0; ctx.n],
+    };
+    let mut stems = Vec::with_capacity(tracks.len() + buses.len());
+    for (i, track) in tracks.iter().enumerate() {
+        stems.push(stem(track.layer_id(i), false, track.bus.clone()));
+    }
+    for bus in buses {
+        stems.push(stem(format!("bus:{}", bus.id), true, None));
+    }
+    let (tracks, buses) = stems.split_at_mut(tracks.len());
     let (mut l, mut r) = ([0.0; CHUNK], [0.0; CHUNK]);
     for pos in (0..ctx.n).step_by(CHUNK) {
         let n = CHUNK.min(ctx.n - pos);
-        mix.process(&mut l[..n], &mut r[..n], pos, &UNITY_PITCH[..n]);
+        mix.process(
+            &mut l[..n],
+            &mut r[..n],
+            pos,
+            &UNITY_PITCH[..n],
+            Capture::Stems { tracks, buses },
+        );
     }
-    mix.finish(ctx.n).1
+    Some(stems)
 }

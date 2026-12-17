@@ -25,6 +25,7 @@ use crate::dsl::{Node, Playback, SeqWave, SoundDoc, Stereo};
 use crate::dsp::node_path;
 use proc::{Proc, try_proc};
 use source::{Src, try_src};
+use tracks::{Capture, StreamTracks};
 pub(crate) use tracks::{mix_offline, mix_stems};
 
 /// Upper bound for process calls, including bounces. Mixer scratch scales
@@ -185,7 +186,7 @@ pub struct StreamGraph {
 #[derive(Clone)]
 enum Root {
     Mono(Src),
-    Tracks(Box<tracks::StreamTracks>),
+    Tracks(Box<StreamTracks>),
 }
 
 impl StreamGraph {
@@ -269,10 +270,15 @@ impl StreamGraph {
         }
         let ctx = Ctx::stream(doc.sample_rate, doc.frame_count());
 
-        let root = if matches!(doc.root, Node::Tracks { .. }) {
-            Root::Tracks(Box::new(tracks::StreamTracks::build(doc, &ctx, false)?))
-        } else {
-            Root::Mono(try_src(&doc.root, &ctx, doc.seed)?)
+        let root = match &doc.root {
+            Node::Tracks {
+                tracks,
+                buses,
+                master,
+            } => Root::Tracks(Box::new(StreamTracks::build(
+                tracks, buses, master, doc.seed, &ctx,
+            )?)),
+            node => Root::Mono(try_src(node, &ctx, doc.seed)?),
         };
         Some(StreamGraph {
             root,
@@ -311,7 +317,7 @@ impl StreamGraph {
                 Root::Mono(src) => src.process(chunk, self.pos, pitch),
                 Root::Tracks(mix) => {
                     let (l, r) = (&mut self.scratch_l[..len], &mut self.scratch_r[..len]);
-                    mix.process(l, r, self.pos, pitch);
+                    mix.process(l, r, self.pos, pitch, Capture::Live);
                     for ((o, a), b) in chunk.iter_mut().zip(l.iter()).zip(r.iter()) {
                         *o = 0.5 * (a + b);
                     }
@@ -337,7 +343,7 @@ impl StreamGraph {
                     src.process(l, self.pos, pitch);
                     r.copy_from_slice(l);
                 }
-                Root::Tracks(mix) => mix.process(l, r, self.pos, pitch),
+                Root::Tracks(mix) => mix.process(l, r, self.pos, pitch, Capture::Live),
             }
             self.pos += len;
         }
