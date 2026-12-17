@@ -10,8 +10,7 @@ import SoundLibraryCard from "../SoundLibraryCard.vue";
 import LibraryPlayerBar from "./LibraryPlayerBar.vue";
 import LibrarySoundInspector from "./LibrarySoundInspector.vue";
 
-const props = withDefaults(defineProps<{ sounds: LibrarySound[]; kind: "sfx" | "bgm"; homepage?: boolean }>(), { homepage: false });
-const emit = defineEmits<{ "kind-change": [kind: "sfx" | "bgm"] }>();
+const props = defineProps<{ sounds: LibrarySound[]; kind: "sfx" | "bgm" }>();
 const route = useRoute();
 const player = useAudioPlayer();
 const { desktop: studioDesktop } = useStudioViewport();
@@ -33,7 +32,7 @@ const pageSize = 24;
 let mounted = false;
 
 const isMusic = computed(() => props.kind === "bgm");
-const title = computed(() => props.homepage ? "Sounds" : isMusic.value ? "Background music" : "Sound effects");
+const title = computed(() => isMusic.value ? "Background music" : "Sound effects");
 const unit = computed(() => isMusic.value ? "theme" : "sound");
 const variationsLabel = computed(() => isMusic.value ? "arrangements" : "variations");
 const categories = computed(() => [...new Set(props.sounds.map((sound) => sound.category))]);
@@ -85,10 +84,6 @@ const resultDescription = computed(() => category.value ? descriptions[category.
 function isCurrentLibrary() {
     const normalize = (path: string) => path.replace(/\/+$/, "").replace(/\.html$/, "");
     const path = normalize(window.location.pathname);
-    if (props.homepage) {
-        const urlKind = new URLSearchParams(window.location.search).get("kind") === "bgm" ? "bgm" : "sfx";
-        return path === normalize(withBase("/")) && urlKind === props.kind;
-    }
     return path === normalize(withBase(isMusic.value ? "/bgm" : "/sounds"));
 }
 function readUrl() {
@@ -188,8 +183,10 @@ onBeforeUnmount(() => { mounted = false; inspectorMedia?.removeEventListener("ch
     <main id="main-content" class="site-container library-browser" :class="isMusic ? 'bgm-library' : 'sound-library'" tabindex="-1">
         <header class="library-browser-header">
             <div class="library-heading-group">
-                <div class="library-title"><h1>{{ title }}</h1><p>{{ sounds.length }} {{ isMusic ? homepage ? 'themes' : 'original themes' : homepage ? 'recipes' : 'sound recipes' }} <span>·</span> {{ totalVariants }} {{ homepage && !isMusic ? 'variants' : variationsLabel }}</p></div>
-                <div v-if="homepage" class="library-kind-tabs" role="group" aria-label="Sound library"><button type="button" :aria-pressed="kind === 'sfx'" @click="emit('kind-change', 'sfx')">Effects</button><button type="button" :aria-pressed="kind === 'bgm'" @click="emit('kind-change', 'bgm')">Music</button></div>
+                <div class="library-title">
+                    <h1>{{ title }}</h1>
+                    <p>{{ sounds.length }} {{ isMusic ? 'original themes' : 'sound recipes' }} · {{ totalVariants }} {{ variationsLabel }} · MIT licensed</p>
+                </div>
             </div>
             <div class="library-search-toolbar">
                 <div class="library-search">
@@ -203,7 +200,7 @@ onBeforeUnmount(() => { mounted = false; inspectorMedia?.removeEventListener("ch
                 <button class="library-saved-filter" type="button" :aria-pressed="savedOnly" :aria-label="`Saved ${isMusic ? 'music' : 'sounds'}, ${savedCount}`" @click="savedOnly = !savedOnly"><Icon :name="savedOnly ? 'star-filled' : 'star'" :size="17" /><span>Saved</span><b>{{ savedCount }}</b></button>
             </div>
         </header>
-        <p class="library-mobile-hint">Play a sound. Download WAV to use it.</p>
+        <p class="library-mobile-hint">Tap a title for variations and editable source.</p>
         <section class="library-catalog" :class="{ 'has-inspector': desktopInspector && selectedSound }" :aria-label="`Browse ${title.toLowerCase()}`">
             <aside class="library-browser-rail">
                 <p class="library-rail-heading">{{ isMusic ? 'Moods' : 'Categories' }}</p>
@@ -252,17 +249,17 @@ onBeforeUnmount(() => { mounted = false; inspectorMedia?.removeEventListener("ch
 </template>
 
 <style scoped>
-.library-browser { --library-columns: 44px minmax(150px, .85fr) minmax(120px, 1.15fr) 58px 44px; --library-areas: "play identity wave duration download"; --library-gap: 8px; padding-block: 24px 32px; }
-.library-browser-header { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 24px; }
+.library-browser { --library-columns: 44px minmax(150px, .85fr) minmax(120px, 1.15fr) 58px 44px; --library-areas: "play identity wave duration download"; --library-gap: 8px; padding-block: 44px 32px; }
+.library-browser-header { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 34px; }
 .library-mobile-hint { display: none; }
 .library-heading-group { display: flex; align-items: center; flex-shrink: 0; gap: 24px; }
-.library-title h1 { color: var(--ink); font-size: 28px; font-weight: 600; letter-spacing: -.8px; line-height: 1.2; }
+.library-title h1 { color: var(--ink); font-size: clamp(32px, 3.6vw, 52px); font-weight: 600; letter-spacing: -.052em; line-height: 1.2; }
 .library-title p { margin-top: 6px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .library-title p span { margin-inline: 3px; }
-.library-kind-tabs { display: flex; align-items: center; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); }
-.library-kind-tabs button { min-height: 44px; padding: 8px 14px; border-radius: 4px; color: var(--muted); font-size: 13px; }
-.library-kind-tabs button[aria-pressed="true"] { color: var(--ink); background: var(--surface-raised); }
-.library-search-toolbar { display: flex; align-items: center; gap: 8px; width: min(670px, 60%); }
+
+
+
+.library-search-toolbar { display: flex; align-items: center; gap: 8px; width: min(525px, 50%); }
 .library-search { flex: 1; min-width: 0; }
 .library-search-field { display: flex; align-items: center; gap: 10px; height: 46px; padding-inline: 12px; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); background: var(--surface); }
 .library-search-field:focus-within { border-color: var(--focus); }
@@ -274,16 +271,16 @@ onBeforeUnmount(() => { mounted = false; inspectorMedia?.removeEventListener("ch
 .library-saved-filter:hover { color: var(--ink); background: var(--surface-hover); }
 .library-saved-filter[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent-soft); }
 .library-saved-filter b { color: var(--muted); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
-.library-catalog { display: grid; grid-template-columns: 192px minmax(0, 1fr); align-items: start; gap: 16px; }
-.library-catalog.has-inspector { grid-template-columns: 192px minmax(0, 1fr) 280px; }
-.library-browser-rail { position: sticky; top: calc(var(--site-header-height, 56px) + 16px); align-self: start; max-height: calc(100svh - var(--site-header-height, 56px) - var(--preview-player-height, 0px) - 128px); overflow-y: auto; padding: 12px 8px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
-.library-rail-heading { margin-bottom: 8px; padding-inline: 8px; color: var(--muted); font-size: 12px; font-weight: 400; }
+.library-catalog { display: grid; grid-template-columns: 168px minmax(0, 1fr); align-items: start; gap: 24px; }
+.library-catalog.has-inspector { grid-template-columns: 168px minmax(0, 1fr) 280px; }
+.library-browser-rail { position: sticky; top: calc(var(--site-header-height, 56px) + 16px); align-self: start; max-height: calc(100svh - var(--site-header-height, 56px) - var(--preview-player-height, 0px) - 128px); overflow-y: auto; padding: 10px 0; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.library-rail-heading { margin-bottom: 16px; padding-inline: 10px; color: var(--muted); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; font-weight: 540; }
 .library-categories { display: flex; flex-direction: column; gap: 4px; }
-.library-categories button { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; padding: 8px; border-radius: 4px; color: var(--muted-strong); font-size: 14px; text-align: left; white-space: nowrap; }
+.library-categories button { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 42px; padding: 8px 10px; border-radius: 7px; color: var(--muted-strong); font-size: 14px; text-align: left; white-space: nowrap; }
 .library-categories button:hover { color: var(--ink); background: var(--surface-hover); }
-.library-categories button[aria-pressed="true"] { color: var(--ink); background: var(--surface-raised); }
+.library-categories button[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent-soft); }
 .library-categories span { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.library-assets { overflow: hidden; min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.library-assets { overflow: hidden; min-width: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
 .library-results { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 48px; padding: 3px 8px 3px 16px; border-bottom: 1px solid var(--line); }
 .library-results-copy { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
 .library-results h2 { color: var(--ink); font-size: 14px; font-weight: 500; scroll-margin-top: calc(var(--site-header-height, 56px) + 16px); }
@@ -298,7 +295,7 @@ onBeforeUnmount(() => { mounted = false; inspectorMedia?.removeEventListener("ch
 .library-list { display: grid; }
 .library-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 16px; }
 .library-inline-inspector { grid-column: 1 / -1; margin-inline: 8px; }
-.library-desktop-inspector { position: sticky; top: calc(var(--site-header-height, 56px) + 16px); max-height: calc(100svh - var(--site-header-height, 56px) - var(--preview-player-height, 0px) - 128px); overflow-y: auto; min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.library-desktop-inspector { position: sticky; top: calc(var(--site-header-height, 56px) + 16px); max-height: calc(100svh - var(--site-header-height, 56px) - var(--preview-player-height, 0px) - 128px); overflow-y: auto; min-width: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 .library-desktop-inspector :deep(.library-sound-inspector) { border: 0; border-radius: 0; }
 .sound-library-error { margin: 12px 16px; padding: 12px; border-left: 2px solid var(--danger); color: var(--danger); background: var(--danger-soft); font-size: 14px; line-height: 1.6; }
 .sound-library-empty { display: flex; flex-direction: column; align-items: center; padding: 64px 20px; color: var(--muted); text-align: center; }
@@ -318,7 +315,7 @@ onBeforeUnmount(() => { mounted = false; inspectorMedia?.removeEventListener("ch
 .library-footnote a { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; color: var(--muted-strong); }
 button:focus-visible, a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 @media (max-width: 900px) { .library-browser-header { flex-direction: column; align-items: stretch; gap: 16px; } .library-search-toolbar { width: 100%; } .library-catalog { display: block; } .library-browser-rail { position: static; padding: 0; border: 0; border-radius: 0; margin-bottom: 16px; background: transparent; } .library-rail-heading { display: none; } .library-categories { flex-direction: row; gap: 8px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; } .library-categories button { flex-shrink: 0; justify-content: flex-start; min-width: 44px; min-height: 44px; padding-inline: 10px; } .library-categories span { display: none; } .library-pagination { flex-direction: column; gap: 12px; } }
-@media (max-width: 700px) { .library-browser { --library-columns: 44px minmax(0, 1fr) 48px 44px; --library-areas: "play identity duration download"; padding-block: 16px 24px; } .library-browser-header { gap: 16px; margin-bottom: 16px; } .library-heading-group { justify-content: space-between; gap: 12px; } .library-kind-tabs { gap: 1px; padding: 3px; } .library-kind-tabs button { min-width: 54px; padding-inline: 8px; } .library-search-toolbar { gap: 4px; } .library-search-field svg { flex-shrink: 0; } .library-saved-filter { padding-inline: 10px; } .library-saved-filter span { display: none; } .library-results { gap: 8px; padding-left: 12px; } .library-results-copy { gap: 3px 8px; } .library-results p { width: 100%; } .library-filter-description { display: none; } .library-column-headings { display: none; } .library-grid { grid-template-columns: 1fr; padding: 12px; } .library-footnote { align-items: flex-start; flex-direction: column; gap: 4px; } }
+@media (max-width: 700px) { .library-browser { --library-columns: 44px minmax(0, 1fr) 48px 44px; --library-areas: "play identity duration download"; padding-block: 28px 24px; } .library-browser-header { gap: 16px; margin-bottom: 16px; } .library-heading-group { justify-content: space-between; gap: 12px; } .library-search-toolbar { gap: 4px; } .library-search-field svg { flex-shrink: 0; } .library-saved-filter { padding-inline: 10px; } .library-saved-filter span { display: none; } .library-results { gap: 8px; padding-left: 12px; } .library-results-copy { gap: 3px 8px; } .library-results p { width: 100%; } .library-filter-description { display: none; } .library-column-headings { display: none; } .library-grid { grid-template-columns: 1fr; padding: 12px; } .library-footnote { align-items: flex-start; flex-direction: column; gap: 4px; } }
 @media (max-width: 900px) { .library-browser-rail { max-height: none; overflow-y: visible; } }
 @media (max-width: 1099px) { .library-mobile-hint { display: block; margin: -8px 0 12px; color: var(--muted-strong); font-size: 13px; line-height: 1.5; } }
 </style>

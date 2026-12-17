@@ -9,7 +9,8 @@ import { cloneProject, compileProject, createLayer, createStarter, DRAFT_KEY, ex
 
 const player = useAudioPlayer();
 const previewId = "studio-preview";
-const project = ref<StudioProject>(createStarter());
+const initial: StarterId = "beat";
+const project = ref<StudioProject>(createStarter(initial));
 const selectedId = ref(project.value.layers[0].id);
 const selectedStep = ref(0);
 const brush = ref("C5");
@@ -28,7 +29,7 @@ const dockCollapsed = ref(false);
 const shortWindow = ref(false);
 const compactEditor = ref(false);
 const dockReady = ref(false);
-const activeStarter = ref<StarterId | "">("chime");
+const activeStarter = ref<StarterId | "">(initial);
 const exportedState = ref("");
 const draftState = ref("Local draft");
 const renderedSource = ref("");
@@ -248,6 +249,7 @@ onMounted(async () => {
     dockReady.value = true;
 });
 onBeforeUnmount(() => { compactQuery?.removeEventListener("change", responsiveInspector); shortQuery?.removeEventListener("change", responsiveHeight); utilities.value?.close(); window.removeEventListener("keydown", keyboard); });
+const trackColors = ["#b6a0ff", "#ffac82", "#83d8c6", "#83bcff", "#ef95c1", "#ebcb73"];
 </script>
 
 <template>
@@ -287,7 +289,7 @@ onBeforeUnmount(() => { compactQuery?.removeEventListener("change", responsiveIn
             <div v-else class="studio-track-scroll" tabindex="0" aria-label="16-step sequencer. Scroll to see every track.">
                 <div class="studio-track-content">
                     <div class="studio-timeline" aria-hidden="true"><span class="studio-track-caption">Tracks <span>{{ project.layers.length }} / {{ MAX_LAYERS }}</span></span><div class="studio-timeline-beats"><div v-for="beat in 4" :key="beat" class="studio-ruler-beat"><div><strong>Beat {{ beat }}</strong><span>{{ ((beat - 1) * 60 / project.tempo).toFixed(2) }}s</span></div><div class="studio-ruler-steps"><span v-for="offset in 4" :key="offset" :class="{ 'is-playhead': playheadStep === (beat - 1) * 4 + offset - 1 }">{{ (beat - 1) * 4 + offset }}</span></div></div></div></div>
-                    <article v-for="(layer, index) in project.layers" :key="layer.id" :data-layer="layer.id" class="studio-layer" :class="{ 'is-selected': selectedId === layer.id, 'is-muted': layer.mute }" draggable="true" :aria-label="`${layer.name} layer`" @dragstart="dragLayer($event, layer.id)" @dragover.prevent @drop.stop.prevent="drop($event, layer.id)">
+                    <article v-for="(layer, index) in project.layers" :key="layer.id" :data-layer="layer.id" class="studio-layer" :style="{ '--track': trackColors[index % trackColors.length] }" :class="{ 'is-selected': selectedId === layer.id, 'is-muted': layer.mute }" draggable="true" :aria-label="`${layer.name} layer`" @dragstart="dragLayer($event, layer.id)" @dragover.prevent @drop.stop.prevent="drop($event, layer.id)">
                         <div class="studio-layer-top">
                             <button class="studio-layer-select" type="button" :aria-pressed="selectedId === layer.id" :aria-label="`Edit ${layer.name} layer`" @click="editLayer(layer.id)"><span class="studio-drag-grip" title="Drag to reorder" aria-hidden="true">⠿</span><span><strong>{{ layer.name || instrumentFor(layer.instrument).name }}</strong><small>{{ layer.name.trim().toLowerCase() === instrumentFor(layer.instrument).name.toLowerCase() ? (layer.repeat ? 'Repeats' : 'Once') : instrumentFor(layer.instrument).name }}</small></span></button>
                             <div class="studio-layer-actions"><button type="button" :aria-label="`${layer.mute ? 'Unmute' : 'Mute'} ${layer.name}`" :aria-pressed="layer.mute" @click="muteLayer(layer.id)"><Icon :name="layer.mute ? 'volume-off' : 'volume'" :size="14" /></button><button class="studio-move-up" type="button" :disabled="index === 0" :aria-label="`Move ${layer.name} up`" @click="moveLayer(layer.id, index - 1)"><Icon name="arrow" :size="14" /></button><button class="studio-move-down" type="button" :disabled="index === project.layers.length - 1" :aria-label="`Move ${layer.name} down`" @click="moveLayer(layer.id, index + 1)"><Icon name="arrow" :size="14" /></button><button type="button" :aria-label="`Remove ${layer.name}`" @click="removeLayer(layer.id)"><Icon name="close" :size="14" /></button></div>
@@ -323,7 +325,7 @@ onBeforeUnmount(() => { compactQuery?.removeEventListener("change", responsiveIn
 .studio-page button:disabled { opacity: .4; cursor: default; }
 .studio-page :is(input, select) { min-width: 0; color: var(--ink); }
 .studio-page :is(input, select, button, summary, [tabindex]):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.studio-project-top { display: flex; align-items: center; flex-shrink: 0; gap: 12px; height: 40px; padding: 3px 12px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.studio-project-top { display: flex; align-items: center; flex-shrink: 0; gap: 12px; height: 50px; padding: 5px 16px; border-bottom: 1px solid var(--line); background: var(--surface); }
 .studio-project-top h1 { min-width: 0; margin: 0; }
 .studio-name-field input { width: 200px; max-width: 100%; padding: 3px 0; border: 0; border-bottom: 1px solid transparent; border-radius: 0; background: transparent; font-size: 20px; font-weight: 600; letter-spacing: -.4px; line-height: 1.2; }
 .studio-name-field input:hover { border-bottom-color: var(--line); }
@@ -334,10 +336,10 @@ onBeforeUnmount(() => { compactQuery?.removeEventListener("change", responsiveIn
 .studio-project-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 28px; min-height: 30px; padding: 5px 7px; border-radius: 4px; color: var(--muted-strong); white-space: nowrap; }
 .studio-project-actions button:hover { background: var(--surface-hover); color: var(--ink); }
 .studio-action-divider { width: 1px; height: 16px; margin-inline: 4px; background: var(--line); }
-.studio-transport { position: relative; z-index: 20; display: flex; flex-direction: column; flex-shrink: 0; height: 44px; background: var(--surface); border-bottom: 1px solid var(--line); }
-.studio-transport-main { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 3px 12px; }
+.studio-transport { position: relative; z-index: 20; display: flex; flex-direction: column; flex-shrink: 0; height: 56px; justify-content: center; background: var(--surface); border-bottom: 1px solid var(--line); }
+.studio-transport-main { display: flex; align-items: center; gap: 8px; min-height: 50px; padding: 5px 14px; }
 .studio-play, .studio-stop, .studio-export, .studio-add-instrument { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 6px 10px; border-radius: 4px; font-size: 13px; white-space: nowrap; }
-.studio-play { min-width: 70px; background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.studio-play { min-width: 84px; min-height: 34px; background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .studio-play:hover { background: var(--accent-hover); }
 .studio-stop { width: 28px; padding-inline: 4px; color: var(--muted-strong); }
 .studio-stop:hover { background: var(--surface-hover); }
@@ -383,7 +385,7 @@ onBeforeUnmount(() => { compactQuery?.removeEventListener("change", responsiveIn
 .studio-layer { position: relative; height: 64px; flex-shrink: 0; border-bottom: 1px solid var(--line); background: var(--paper); }
 .studio-layer.is-selected { background: color-mix(in srgb, var(--surface-raised) 65%, var(--paper)); }
 .studio-layer-top { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding-inline: 8px; border-right: 1px solid var(--line); background: var(--surface); }
-.studio-layer.is-selected .studio-layer-top { box-shadow: inset 3px 0 0 var(--accent); background: var(--surface-raised); }
+.studio-layer.is-selected .studio-layer-top { box-shadow: inset 4px 0 0 var(--track); background: var(--surface-raised); }
 .studio-layer-select { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 34px; color: var(--ink); text-align: left; }
 .studio-drag-grip { color: var(--muted); font-size: 17px; cursor: grab; }
 .studio-layer-select strong { display: block; max-width: 106px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 550; line-height: 1.2; }
@@ -400,10 +402,16 @@ onBeforeUnmount(() => { compactQuery?.removeEventListener("change", responsiveIn
 .studio-step { position: relative; display: flex; align-items: center; justify-content: center; min-width: 36px; width: 100%; height: 100%; padding: 0; border-right: 1px solid color-mix(in srgb, var(--line) 35%, transparent); background: transparent; color: var(--muted); }
 .studio-step:hover { background: var(--surface-hover); }
 .studio-step-number { display: none; }
-.studio-step strong { display: flex; align-items: center; justify-content: center; gap: 1px; width: calc(100% - 8px); height: 30px; padding: 3px 2px; border: 1px solid transparent; border-radius: 4px; font-size: 12px; line-height: 1.2; font-weight: 500; white-space: nowrap; }
+.studio-step strong { display: flex; align-items: center; justify-content: center; gap: 1px; width: calc(100% - 8px); height: 34px; padding: 3px 2px; border: 1px solid transparent; border-radius: 4px; font-size: 12px; line-height: 1.2; font-weight: 500; white-space: nowrap; }
 .studio-step strong small { font-size: 10px; }
-.studio-step.has-note strong { border-color: color-mix(in srgb, var(--accent) 28%, var(--line)); background: var(--accent-soft); color: var(--accent-ink); }
-.studio-step.is-current strong { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+.studio-step.has-note strong {
+    border-color: color-mix(in srgb, var(--track) 50%, var(--line));
+    background: color-mix(in srgb, var(--track) 21%, var(--surface));
+    color: color-mix(in srgb, var(--track) 70%, white);
+}
+.studio-layer .studio-layer-top { box-shadow: inset 3px 0 0 var(--track); }
+.studio-layer-select strong { color: var(--track); }
+.studio-step.is-current strong { border-color: var(--track); background: var(--track); color: var(--on-accent); }
 .studio-step.is-current { background: var(--accent-soft); }
 .studio-step.is-playhead::after { content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 2px; background: var(--ink); pointer-events: none; }
 .studio-layer.is-muted .studio-steps { opacity: .4; }

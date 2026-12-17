@@ -10,6 +10,7 @@ export default {
   enhanceApp({ app }) {
     app.component("TonoLearnSound", defineAsyncComponent(() => import("./components/LearnSound.vue")));
     app.component("TonoHome", defineAsyncComponent(() => import("./pages/Home.vue")));
+    app.component("TonoCompare", defineAsyncComponent(() => import("./pages/Compare.vue")));
     app.component("TonoShowcase", defineAsyncComponent(() => import("./pages/Showcase.vue")));
     app.component("TonoSoundLibrary", defineAsyncComponent(() => import("./pages/SoundLibrary.vue")));
     app.component("TonoBgmLibrary", defineAsyncComponent(() => import("./pages/BgmLibrary.vue")));

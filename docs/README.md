@@ -2,9 +2,15 @@
 
 The documentation site at **https://marmikshah.github.io/tono/** is built
 from this directory with VitePress. Guides and references are Markdown; the
-sound browser, Sound Studio and lessons are Vue pages under
+playable homepage, sound browser, comparison tool, Studio and lessons are Vue pages under
 `.vitepress/theme/pages/` that render audio in the browser with the
 `tono-web` WebAssembly build of the same core DSP.
+
+The comparison tool at [Compare](/compare) accepts catalog recipes or local
+SoundDocs. It uses a shared playback clock and a 12 ms gain ramp for A/B
+switching. RMS matching attenuates the louder side during playback. The
+spectrum shows mean channel power from up to 16 Hann windows of 2,048
+samples each. The waveform shows stereo peaks in 160 time bins.
 
 Sound Studio is in maintenance mode. Fixes to editing, playback and saved-document
 compatibility are in scope. New editor features are deferred.

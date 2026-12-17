@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import { defineAsyncComponent } from "vue";
+import { defineAsyncComponent, ref } from "vue";
 import { withBase } from "vitepress";
 import { useStudioViewport } from "../composables/useStudioViewport";
 import Icon from "../components/Icon.vue";
 const { desktop, ready } = useStudioViewport();
+const edit = ref(false);
 const DesktopSoundStudio = defineAsyncComponent(() => import("./DesktopSoundStudio.vue"));
 const SoundDemo = defineAsyncComponent(() => import("./SoundDemo.vue"));
 </script>
 <template>
-    <DesktopSoundStudio v-if="ready && desktop" />
-    <SoundDemo v-else-if="ready" />
+    <DesktopSoundStudio v-if="ready && (desktop || edit)" />
+    <SoundDemo v-else-if="ready" @edit="edit = true" />
     <main v-else id="main-content" class="site-container studio-loading" tabindex="-1"><Icon name="wave" :size="28" /><h1>Sound previews</h1><p role="status">Loading your sound preview…</p><a :href="withBase('/sounds')">Browse sound effects<Icon name="arrow" :size="16" /></a></main>
 </template>
 <style scoped>

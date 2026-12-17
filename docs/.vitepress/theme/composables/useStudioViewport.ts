@@ -1,6 +1,6 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
-export const STUDIO_DESKTOP_QUERY = "(min-width: 1100px) and (hover: hover) and (pointer: fine)";
+export const STUDIO_DESKTOP_QUERY = "(min-width: 1100px)";
 
 const desktopMode = ref(false);
 let query: MediaQueryList | undefined;

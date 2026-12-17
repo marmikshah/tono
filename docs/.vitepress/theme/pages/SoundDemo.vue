@@ -4,6 +4,7 @@ import { withBase } from "vitepress";
 import Icon from "../components/Icon.vue";
 import { useAudioPlayer } from "../composables/useAudio";
 import { compileProject, createStarter, type StarterId } from "../studio/model";
+defineEmits<{ edit: [] }>();
 const presets = [
     { id: "chime", title: "Little chime", description: "Three clear bell notes with a soft, ringing tail.", detail: "Bell tones", icon: "music" },
     { id: "zap", title: "Arcade zap", description: "A quick pulse that drops from bright to low.", detail: "Arcade effect", icon: "laser" },
@@ -24,7 +25,8 @@ function play() { void player.toggleDocument(previewId.value, selected.value.doc
 </script>
 <template>
     <main id="main-content" class="site-container sound-demo" tabindex="-1">
-        <header class="demo-heading"><p class="demo-eyebrow">Sound demo</p><h1>A few sounds to try.</h1><p>Choose a sound. Press play.</p></header>
+        <header class="demo-heading"><p class="demo-eyebrow">Sound demo</p><h1>Sound Studio</h1><p>Preview a starter or open the sequencer to write your own loop.</p></header>
+        <button type="button" class="button button-primary launch" @click="$emit('edit')">Open sequencer <Icon name="arrow" :size="16" /></button>
         <section class="demo-player" aria-label="Sound preview">
             <div class="demo-progress" aria-hidden="true"><svg viewBox="0 0 120 120"><circle class="demo-progress-track" cx="60" cy="60" r="52" /><circle class="demo-progress-fill" cx="60" cy="60" r="52" :stroke-dasharray="circumference" :stroke-dashoffset="circumference * (1 - progress)" /></svg><span><Icon :name="selected.icon" :size="34" /></span></div>
             <div class="demo-preview-copy"><span class="demo-sound-kind">{{ selected.detail }}</span><h2>{{ selected.title }}</h2><p>{{ selected.description }}</p></div>
@@ -33,7 +35,7 @@ function play() { void player.toggleDocument(previewId.value, selected.value.doc
         <p v-if="player.state.error" class="demo-error" role="alert">{{ player.state.error }}</p>
         <div class="demo-presets" role="group" aria-label="Sound demos"><button v-for="sound in sounds" :key="sound.id" type="button" :aria-label="`Choose ${sound.title}`" :aria-pressed="selectedId === sound.id" @click="choose(sound.id)"><span class="demo-preset-icon"><Icon :name="sound.icon" :size="20" /></span><span><strong>{{ sound.title }}</strong><small>{{ sound.detail }}</small></span><span class="demo-preset-duration">{{ sound.duration.toFixed(sound.duration < 1 ? 1 : 0) }}s<Icon v-if="selectedId === sound.id" name="check" :size="16" /></span></button></div>
         <nav class="demo-links" aria-label="Explore tono"><a :href="withBase('/sounds')">Sound effects<Icon name="arrow" :size="16" /></a><a :href="withBase('/bgm')">Background music<Icon name="arrow" :size="16" /></a><a :href="withBase('/showcase')">Examples<Icon name="arrow" :size="16" /></a></nav>
-        <p class="demo-desktop-note">The full Sound Studio is available on desktop.</p>
+
     </main>
 </template>
 <style scoped>
@@ -72,7 +74,7 @@ function play() { void player.toggleDocument(previewId.value, selected.value.doc
 .demo-links { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: 22px; padding-top: 12px; border-top: 1px solid var(--line); }
 .demo-links a { display: inline-flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; color: var(--muted-strong); font-size: 13px; }
 .demo-links a:hover { color: var(--accent-ink); }
-.demo-desktop-note { margin-top: 12px; color: var(--muted); font-size: 12px; }
+.launch { margin-bottom: 18px; }
 .demo-error { margin-top: 12px; padding: 10px 12px; border-radius: 6px; background: var(--danger-soft); color: var(--danger); font-size: 13px; }
 .sound-demo :is(button, a):focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 .demo-spinner { width: 16px; height: 16px; border: 2px solid color-mix(in srgb, var(--on-accent) 40%, transparent); border-top-color: var(--on-accent); border-radius: 50%; animation: demo-spin .7s linear infinite; }
