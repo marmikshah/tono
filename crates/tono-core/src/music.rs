@@ -298,7 +298,7 @@ impl Pitch {
     /// its DSL spelling render at identical frequencies. This is the one
     /// place the module leaves integer arithmetic.
     pub fn to_hz(&self) -> f32 {
-        440.0 * 2f32.powf((self.0 as f32 - 69.0) / 12.0)
+        crate::dsp::midi_to_hz(self.0 as f32)
     }
 
     /// The pitch `interval` away, erroring if that lands outside 0..=127.

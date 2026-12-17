@@ -23,11 +23,55 @@ fn bits(b: &[f32]) -> Vec<u32> {
 
 #[test]
 fn note_maths() {
+    for midi in 0..=127 {
+        let hz = crate::dsl::note_to_hz(&format!("midi:{midi}")).unwrap();
+        let pitch = crate::music::Pitch::from_midi(midi).unwrap();
+        assert_eq!(pitch.to_hz().to_bits(), hz.to_bits());
+        assert_eq!(Note(midi).freq().to_bits(), hz.to_bits());
+    }
     assert!((Note::A4.freq() - 440.0).abs() < 1e-3);
     assert!((Note::C4.freq() - 261.6256).abs() < 1e-2);
     assert_eq!(Note::parse("A4"), Some(Note::A4));
     assert_eq!(Note::parse("midi:60"), Some(Note::C4));
     assert_eq!(Note::C4.transpose(12), Note(72));
+}
+
+#[test]
+fn inactive_lfos_stay_off_while_vibrato_runs() {
+    let play = |design| {
+        let mut inst = Instrument::new(design, 48_000).unwrap();
+        inst.note_on(Note::C4, 0.9);
+        let mut audio = [0.0; 2048];
+        inst.fill(&mut audio);
+        assert!(peak(&audio) > 0.0);
+        bits(&audio)
+    };
+    let dry = InstrumentDesign::new(saw_patch()).with_vibrato(5.0, 35.0);
+    let disabled = dry.clone().with_tremolo(0.0, 0.7).with_wobble(-1.0, 2.0);
+    assert_eq!(play(dry), play(disabled));
+}
+
+#[test]
+fn percussive_voices_stop_on_the_same_frame_at_any_block_size() {
+    let play = |frames: usize| {
+        let design = InstrumentDesign::new(saw_patch()).with_amp(Adsr {
+            a: 0.001,
+            d: 0.001,
+            s: 0.00005,
+            r: 0.01,
+            punch: 0.0,
+        });
+        let mut inst = Instrument::new(design, 48_000).unwrap();
+        inst.note_on(Note::C4, 0.9);
+        let mut audio = [0.0; 1024];
+        for block in audio.chunks_mut(2 * frames) {
+            inst.fill(block);
+        }
+        assert_eq!(inst.active_voices(), 0);
+        assert!(peak(&audio) > 0.0);
+        bits(&audio)
+    };
+    assert_eq!(play(1), play(512));
 }
 
 #[test]

@@ -41,8 +41,12 @@ pub use note::{InstrumentError, Note};
 use std::collections::BTreeMap;
 
 use crate::dsl::{Node, SoundDoc, Value, note_to_hz};
-use crate::runtime::AudioSource;
-use crate::streaming::{EffectChain, StreamGraph};
+use crate::dsp;
+use crate::runtime::{AudioSource, whole_frames};
+use crate::streaming::{CHUNK, EffectChain, StreamGraph};
+
+/// The LFO clock is independent of the host's callback boundaries.
+const CONTROL_FRAMES: usize = 64;
 
 /// Handle to one sounding voice (a single note-on). Stable until the voice is
 /// culled.
@@ -101,7 +105,11 @@ pub struct Instrument {
     vib_phase: f32,
     flt_phase: f32,
     trem_phase: f32,
-    /// Current tremolo gain (1.0 = no tremolo), updated at control rate.
+    /// Hold the multipliers through partial ticks, including for notes
+    /// struck and wheel changes made between two ticks.
+    control_remaining: usize,
+    vibrato: f32,
+    wobble: f32,
     trem: f32,
     /// Notes physically held, oldest→newest — mono note priority. On a note-off
     /// the voice falls back to the last still-held note. Unused in poly mode.
@@ -195,13 +203,16 @@ impl Instrument {
             vib_phase: 0.0,
             flt_phase: 0.0,
             trem_phase: 0.0,
+            control_remaining: 0,
+            vibrato: 1.0,
+            wobble: 1.0,
             trem: 1.0,
             held: Vec::new(),
             master,
-            scratch: Vec::new(),
-            env_buf: Vec::new(),
-            mix_l: Vec::new(),
-            mix_r: Vec::new(),
+            scratch: vec![0.0; CHUNK],
+            env_buf: vec![0.0; CHUNK],
+            mix_l: vec![0.0; CHUNK],
+            mix_r: vec![0.0; CHUNK],
         };
         inst.build_result(Note::A4, 1.0, 1.0)?; // validate the reference voice
         Ok(inst)
@@ -256,13 +267,12 @@ impl Instrument {
             } else {
                 (k as f32 / (n - 1) as f32 - 0.5) * 2.0
             };
-            let detune = 2f32.powf(spread * self.design.detune_cents / 1200.0);
+            let detune = dsp::powf(2.0, spread * self.design.detune_cents / 1200.0);
             let mut graph = self.build_result(note, velocity, detune).ok()?;
-            if self.bend != 1.0 {
-                graph.set_bend(self.bend);
-            }
-            if self.brightness != 1.0 {
-                graph.set_cutoff(self.brightness); // catch a new note up to the knob
+            graph.set_bend(self.bend * self.vibrato);
+            let cutoff = self.brightness * self.wobble;
+            if cutoff != 1.0 {
+                graph.set_cutoff(cutoff);
             }
             // The builder clamps unison_width to 0..1; a deserialized design
             // may not have come through it — without the clamp a width > 1
@@ -350,7 +360,7 @@ impl Instrument {
         if secs <= 0.0 {
             1.0
         } else {
-            1.0 - (-1.0 / (secs * self.sample_rate as f32)).exp()
+            1.0 - dsp::one_pole(secs, self.sample_rate as f32)
         }
     }
 
@@ -472,10 +482,14 @@ impl Instrument {
     /// your chosen semitone span (commonly ±2). The bend is a pure repitch of the
     /// oscillators, applied live without rebuilding a voice.
     pub fn set_bend(&mut self, semitones: f32) {
-        self.bend = 2f32.powf(semitones / 12.0);
+        self.bend = dsp::powf(2.0, semitones / 12.0);
+        self.apply_bend();
+    }
+
+    fn apply_bend(&mut self) {
         for v in self.voices.iter_mut() {
             for c in v.copies.iter_mut() {
-                c.graph.set_bend(self.bend);
+                c.graph.set_bend(self.bend * self.vibrato);
             }
         }
     }
@@ -486,9 +500,13 @@ impl Instrument {
     /// click-free. Voices with no filter are simply unaffected.
     pub fn set_brightness(&mut self, scale: f32) {
         self.brightness = scale.max(0.01);
+        self.apply_brightness();
+    }
+
+    fn apply_brightness(&mut self) {
         for v in self.voices.iter_mut() {
             for c in v.copies.iter_mut() {
-                c.graph.set_cutoff(self.brightness);
+                c.graph.set_cutoff(self.brightness * self.wobble);
             }
         }
     }
@@ -567,41 +585,31 @@ impl Instrument {
 }
 
 impl Instrument {
-    /// Update the modulation LFOs at their current phases, apply them to every
-    /// voice (vibrato rides the bend channel, wobble the cutoff, tremolo the
-    /// gain), then advance the phases by this `frames`-long control block.
-    fn apply_modulation(&mut self, frames: usize) {
+    /// Sample each enabled LFO once per tick. Advance by a full tick even
+    /// when the caller is about to consume just its first frame.
+    fn tick_modulation(&mut self) {
+        let step = CONTROL_FRAMES as f32 / self.sample_rate as f32;
+        let lfo = |phase: &mut f32, rate: f32| {
+            let value = dsp::sin(std::f32::consts::TAU * *phase);
+            *phase = (*phase + rate * step).fract();
+            value
+        };
         let m = self.design.modulation;
-        let tau = std::f32::consts::TAU;
-        let vib = if m.vibrato_cents > 0.0 {
-            2f32.powf((m.vibrato_cents / 1200.0) * (tau * self.vib_phase).sin())
-        } else {
-            1.0
-        };
-        let flt = if m.filter_octaves > 0.0 {
-            2f32.powf(m.filter_octaves * (tau * self.flt_phase).sin())
-        } else {
-            1.0
-        };
-        self.trem = if m.tremolo_depth > 0.0 {
-            1.0 - m.tremolo_depth * 0.5 * (1.0 - (tau * self.trem_phase).sin())
-        } else {
-            1.0
-        };
-        let step = frames as f32 / self.sample_rate as f32;
-        self.vib_phase = (self.vib_phase + m.vibrato_rate * step).fract();
-        self.flt_phase = (self.flt_phase + m.filter_rate * step).fract();
-        self.trem_phase = (self.trem_phase + m.tremolo_rate * step).fract();
-        let (bend, cutoff) = (self.bend * vib, self.brightness * flt);
-        let wobble = m.filter_octaves > 0.0;
-        for v in self.voices.iter_mut() {
-            for c in v.copies.iter_mut() {
-                c.graph.set_bend(bend);
-                if wobble {
-                    c.graph.set_cutoff(cutoff);
-                }
-            }
+        if m.vibrato_on() {
+            let v = lfo(&mut self.vib_phase, m.vibrato_rate);
+            self.vibrato = dsp::powf(2.0, (m.vibrato_cents / 1200.0) * v);
+            self.apply_bend();
         }
+        if m.filter_on() {
+            let v = lfo(&mut self.flt_phase, m.filter_rate);
+            self.wobble = dsp::powf(2.0, m.filter_octaves * v);
+            self.apply_brightness();
+        }
+        if m.tremolo_on() {
+            let v = lfo(&mut self.trem_phase, m.tremolo_rate);
+            self.trem = 1.0 - m.tremolo_depth * 0.5 * (1.0 - v);
+        }
+        self.control_remaining = CONTROL_FRAMES;
     }
 
     /// Render one block at the current modulation state (the tremolo gain is
@@ -609,20 +617,6 @@ impl Instrument {
     /// rate when modulation is active.
     fn render_block(&mut self, out: &mut [f32]) {
         let frames = out.len() / 2;
-        out.fill(0.0);
-        if frames == 0 {
-            return;
-        }
-        for buf in [
-            &mut self.scratch,
-            &mut self.env_buf,
-            &mut self.mix_l,
-            &mut self.mix_r,
-        ] {
-            if buf.len() < frames {
-                buf.resize(frames, 0.0);
-            }
-        }
         let trem = self.trem;
         let copy = &mut self.scratch[..frames]; // per-copy render
         let env = &mut self.env_buf[..frames]; // per-voice envelope × gain
@@ -632,12 +626,19 @@ impl Instrument {
         for v in self.voices.iter_mut() {
             // The amp envelope advances once per sample and is shared across the
             // voice's unison copies (they differ only in detune and pan).
-            for e in env.iter_mut() {
+            let mut active = frames;
+            for (i, e) in env.iter_mut().enumerate() {
                 *e = v.env.tick() * v.gain * trem;
+                // End a percussive voice at the same sample even for a
+                // tiny nonzero sustain below the reclamation threshold.
+                if !v.env.active() || v.env.faded() {
+                    active = i + 1;
+                    break;
+                }
             }
             for c in v.copies.iter_mut() {
-                c.graph.fill(copy);
-                for f in 0..frames {
+                c.graph.fill(&mut copy[..active]);
+                for f in 0..active {
                     let s = copy[f] * env[f];
                     mix_l[f] += s * c.l;
                     mix_r[f] += s * c.r;
@@ -662,23 +663,24 @@ impl Instrument {
 
 impl AudioSource for Instrument {
     fn fill(&mut self, out: &mut [f32]) -> usize {
-        let frames = out.len() / 2;
-        // No modulation ⇒ render the whole block directly (byte-identical to a
-        // pre-modulation instrument: trem stays 1.0).
+        let out = whole_frames(out);
         if !self.design.modulation.is_active() {
-            self.render_block(out);
-            return frames;
+            for block in out.chunks_mut(CHUNK * 2) {
+                self.render_block(block);
+            }
+        } else {
+            let mut remaining = &mut out[..];
+            while !remaining.is_empty() {
+                if self.control_remaining == 0 {
+                    self.tick_modulation();
+                }
+                let n = self.control_remaining.min(remaining.len() / 2);
+                let (block, rest) = remaining.split_at_mut(2 * n);
+                self.render_block(block);
+                self.control_remaining -= n;
+                remaining = rest;
+            }
         }
-        // Modulated ⇒ step the LFOs at control rate (64-frame sub-blocks) so
-        // vibrato/wobble/tremolo move smoothly without per-sample coefficient cost.
-        const CTRL: usize = 64;
-        let mut done = 0;
-        while done < frames {
-            let n = CTRL.min(frames - done);
-            self.apply_modulation(n);
-            self.render_block(&mut out[done * 2..(done + n) * 2]);
-            done += n;
-        }
-        frames
+        out.len() / 2
     }
 }

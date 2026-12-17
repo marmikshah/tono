@@ -19,6 +19,65 @@ fn hash_signal(samples: &[f32]) -> u64 {
     h
 }
 
+/// The control clock runs continuously, including through silence. Strike a
+/// second note, bend and sweep between ticks, and let the release ring out.
+fn live_take(blocks: &[usize]) -> Vec<f32> {
+    use tono_core::instrument::{Instrument, InstrumentDesign, Note};
+    use tono_core::patch::Patch;
+    use tono_core::runtime::AudioSource;
+
+    let voice = parse(
+        r#"{ "name":"live", "duration":1.0, "root":{"type":"chain","stages":[
+        {"type":"sawtooth","freq":"C4"}, {"type":"lowpass","cutoff":1700,"q":0.8}
+    ]}}"#,
+    );
+    let design = InstrumentDesign::new(Patch::new(voice))
+        .with_unison(3, 16.0, 0.85)
+        .with_vibrato(5.7, 32.0)
+        .with_wobble(2.3, 1.4)
+        .with_tremolo(6.1, 0.45);
+    let mut inst = Instrument::new(design, 44_100).unwrap();
+    let mut take = Vec::new();
+    let mut sizes = blocks.iter().copied().cycle();
+    for (event, frames) in [109, 1217, 23, 800, 359, 6077].into_iter().enumerate() {
+        match event {
+            0 => (),
+            1 => {
+                inst.note_on(Note::C4, 0.55);
+            }
+            2 => {
+                inst.note_on(Note(67), 0.35);
+            }
+            3 => inst.set_bend(1.7),
+            4 => inst.set_brightness(0.37),
+            _ => inst.all_notes_off(),
+        }
+        let mut remaining = frames;
+        while remaining > 0 {
+            let n = remaining.min(sizes.next().unwrap());
+            let start = take.len();
+            take.resize(start + 2 * n, f32::NAN);
+            assert_eq!(inst.fill(&mut take[start..]), n);
+            remaining -= n;
+        }
+    }
+    assert_eq!(inst.active_voices(), 0);
+    assert!(take.iter().all(|s| s.is_finite()));
+    assert!(take.iter().any(|s| s.abs() > 0.1));
+    take
+}
+
+#[test]
+fn live_modulation_is_independent_of_callback_size() {
+    let reference = live_take(&[8192]);
+    assert_eq!(hash_signal(&reference), 0xe539_dbad_49b3_4ad1);
+    for sizes in [&[1][..], &[64], &[257, 3, 512, 61, 1123]] {
+        for (i, (a, b)) in reference.iter().zip(live_take(sizes)).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "sample {i} with blocks {sizes:?}");
+        }
+    }
+}
+
 fn parse(json: &str) -> SoundDoc {
     let doc: SoundDoc = serde_json::from_str(json).expect("corpus doc parses");
     doc.validate().expect("corpus doc validates");

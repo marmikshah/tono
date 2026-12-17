@@ -194,7 +194,7 @@ pub fn slice(p: &Pattern, start_step: u32, len_steps: u32, steps_per_bar: u32) -
 /// outside 0..=127 with [`PatternError::BadTranspose`] naming it. Name suffix
 /// `_t{semitones:+}`: `riff_t+5`, `riff_t-12`.
 pub fn transpose(p: &Pattern, semitones: i16) -> Result<Pattern, PatternError> {
-    let factor = 2f32.powf(semitones as f32 / 12.0);
+    let factor = crate::dsp::powf(2.0, semitones as f32 / 12.0);
     let mut notes = Vec::with_capacity(p.notes.len());
     for n in &p.notes {
         let mut m = n.clone();

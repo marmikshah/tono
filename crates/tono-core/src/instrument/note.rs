@@ -46,7 +46,7 @@ impl Note {
 
     /// The note's frequency in Hz (equal temperament, A4 = 440).
     pub fn freq(self) -> f32 {
-        440.0 * 2f32.powf((self.0 as f32 - 69.0) / 12.0)
+        crate::dsp::midi_to_hz(self.0 as f32)
     }
 
     /// The MIDI note number.
