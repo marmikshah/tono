@@ -40,17 +40,15 @@
 //! `SoundDoc`) · [`music`] (pitches, intervals, scales, keys, chords) ·
 //! [`catalog`] + [`presets`] (ready-made voices).
 //!
-//! Feedback: [`analysis`] (stats + spectrogram/waveform images) · [`review`]
-//! (grade a sound against its archetype).
-//!
 //! # Features and the shell
 //!
-//! The lean build uses serde and a fixed-order FFT. Optional features:
-//! `analysis` adds image and rustfft for feedback PNGs and statistics;
-//! `sampler` adds rustysynth and SoundFont file loading (both enabled by
-//! default); `cpal` (off by default) adds the [`speaker`] module, the native
-//! output adapter that plays any [`runtime::AudioSource`] through the default
-//! device. The `tono` CLI supplies audio-file encoders and MIDI import/export.
+//! The lean build includes synthesis and the headless runtime. The default
+//! `analysis` feature adds statistics, waveform and spectrogram images, and
+//! the `review` module for grading sounds against an archetype. The default
+//! `sampler` feature adds SoundFont playback through rustysynth.
+//! Enable `cpal` for the native `speaker` adapter that plays any
+//! [`runtime::AudioSource`] through the default device. The `tono` CLI
+//! supplies audio-file encoders and MIDI import/export.
 //!
 //! See the [sound-effects guide] for graphs and recipes, and the [live guide]
 //! for composing an audio runtime.

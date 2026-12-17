@@ -49,6 +49,8 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Test every crate and feature
         run: cargo test --locked --workspace --all-features
+      - name: Verify optimized PCM and Program hashes with the lean core
+        run: cargo test --locked --release -p tono-core --no-default-features --test golden --test equivalence
       - name: Check the pinned Program hash with insertion-ordered JSON maps
         run: cargo test --locked -p tono-core --features serde_json/preserve_order --test equivalence the_reference_song_pins_the_cross_language_hash
       - name: Check lean and independent core features
@@ -67,7 +69,9 @@ jobs:
       - name: Check public API documentation
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --locked --workspace --all-features --no-deps
+        run: |
+          cargo doc --locked --workspace --all-features --no-deps
+          cargo doc --locked -p tono-core --no-default-features --no-deps
       - name: Build and test the installed Python wheel
         run: |
           python -m pip install maturin
