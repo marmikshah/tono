@@ -49,7 +49,7 @@ pub fn loop_seam_db(samples: &[f32]) -> f32 {
         return -120.0;
     }
     let jump = (samples[0] - samples[samples.len() - 1]).abs();
-    20.0 * jump.max(1e-9).log10()
+    crate::dsp::dbfs(jump)
 }
 
 /// Normalize all channels with one shared gated-loudness gain, then limit

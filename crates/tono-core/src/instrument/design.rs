@@ -43,10 +43,9 @@ pub enum PlayMode {
 
 /// Instrument-level modulation — LFOs that make a voice breathe. All off by
 /// default (an all-zero `Modulation` leaves the render byte-identical). Driven
-/// live at control rate (64-frame sub-blocks), so a *modulated* instrument's
-/// output is deterministic for a given block-size sequence but — unlike the
-/// unmodulated render — not block-size-invariant (LFO values quantize to
-/// sub-block boundaries). An LFO with a non-positive rate is disabled.
+/// by a continuous 64-frame control clock starting at frame zero. Splitting
+/// a callback does not move a modulation update. A non-positive rate disables
+/// that LFO independently of any others.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct Modulation {
     /// Vibrato (pitch LFO) rate in Hz.
@@ -74,9 +73,19 @@ impl Modulation {
     /// (rate 0, depth > 0) is not a modulation but a constant mid-depth gain
     /// cut — never a usable sound — so a non-positive rate disables the LFO.
     pub(super) fn is_active(&self) -> bool {
-        (self.vibrato_cents > 0.0 && self.vibrato_rate > 0.0)
-            || (self.tremolo_depth > 0.0 && self.tremolo_rate > 0.0)
-            || (self.filter_octaves > 0.0 && self.filter_rate > 0.0)
+        self.vibrato_on() || self.tremolo_on() || self.filter_on()
+    }
+
+    pub(super) fn vibrato_on(self) -> bool {
+        self.vibrato_cents > 0.0 && self.vibrato_rate > 0.0
+    }
+
+    pub(super) fn tremolo_on(self) -> bool {
+        self.tremolo_depth > 0.0 && self.tremolo_rate > 0.0
+    }
+
+    pub(super) fn filter_on(self) -> bool {
+        self.filter_octaves > 0.0 && self.filter_rate > 0.0
     }
 }
 
@@ -93,7 +102,7 @@ pub struct InstrumentDesign {
     pub pitch: PitchMap,
     /// An optional param driven by velocity (e.g. filter cutoff for brightness).
     pub velocity_param: Option<String>,
-    /// Maximum simultaneous voices before the oldest is stolen.
+    /// Maximum simultaneous voices before the quietest is stolen.
     pub max_voices: usize,
     /// A shared master effect chain applied to the summed voices (one reverb/delay
     /// for the whole instrument, not one per voice — so a tail outlives its note).

@@ -45,11 +45,17 @@ mod source;
 pub(crate) mod timeline;
 mod transport;
 
-/// Pre-allocated scratch depth (frames) shared by the runtime's `fill` paths
-/// ([`Engine`], [`Mixer`], [`StreamSource`]): covers any host block up to this
-/// size without allocating in the audio callback; a larger block grows the
-/// scratch once, on the first such call.
+/// Maximum frames per internal runtime block. Larger callbacks reuse
+/// preallocated scratch across as many blocks as needed.
 pub const SCRATCH_FRAMES: usize = 8192;
+
+/// Keep the stereo clock on whole frames even if a host supplies an odd
+/// sample count. Never leak a stale sample from the previous callback.
+pub(crate) fn whole_frames(out: &mut [f32]) -> &mut [f32] {
+    let (stereo, tail) = out.split_at_mut(out.len() / 2 * 2);
+    tail.fill(0.0);
+    stereo
+}
 
 pub use engine::{
     Engine, InstanceHandle, LayerId, ParamId, PatchId, PreparedVoice, Priority, Spawn,

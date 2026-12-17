@@ -220,27 +220,49 @@ pub fn db_to_lin(db: f32) -> f32 {
 /// Output sample-peak ceiling (≈ −0.1 dBFS).
 pub const CEIL: f32 = 0.989;
 
-/// Attenuate (never boost) all channels by one shared gain so the joint peak
-/// never exceeds [`CEIL`]. Leaving quiet sounds quiet keeps the analyzer's
-/// level readings meaningful; the shared gain keeps stereo images intact.
-pub fn peak_limit(channels: &mut [&mut [f32]]) {
-    // Sanitize first: an unvalidated document can put NaN/inf into the graph,
-    // and the f32::max fold discards NaN — the buffer would measure peak 0,
-    // skip limiting, and NaN the encoded file. Scrub non-finite to silence.
-    let mut peak = 0.0f32;
-    for c in channels.iter_mut() {
-        for x in c.iter_mut() {
-            if !x.is_finite() {
-                *x = 0.0;
-            }
-            peak = peak.max(x.abs());
+/// Individually finite parameters can still overflow when chained.
+/// Scrub those samples before both measuring and applying peak gain.
+#[inline]
+pub(crate) fn finite_sample(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
+pub(crate) fn scrub_peak(samples: &mut [f32]) -> f32 {
+    // Independent maxima avoid a dependency on every preceding sample.
+    // Once scrubbed, all magnitudes are finite and max is order-independent.
+    let mut peaks = [0.0f32; 4];
+    let (groups, rest) = samples.as_chunks_mut::<4>();
+    for group in groups {
+        for (peak, x) in peaks.iter_mut().zip(group) {
+            *x = finite_sample(*x);
+            *peak = peak.max(x.abs());
         }
     }
-    if peak > CEIL {
-        let g = CEIL / peak;
+    let mut peak = peaks.into_iter().fold(0.0, f32::max);
+    for x in rest {
+        *x = finite_sample(*x);
+        peak = peak.max(x.abs());
+    }
+    peak
+}
+
+pub(crate) fn peak_gain(peak: f32) -> f32 {
+    if peak > CEIL { CEIL / peak } else { 1.0 }
+}
+
+/// Attenuate (never boost) all channels by one shared gain so the joint peak
+/// never exceeds [`CEIL`]. Leaving quiet sounds quiet keeps the analyzer's
+/// level readings meaningful. The shared gain keeps stereo images intact.
+pub fn peak_limit(channels: &mut [&mut [f32]]) {
+    let peak = channels
+        .iter_mut()
+        .map(|c| scrub_peak(c))
+        .fold(0.0, f32::max);
+    let gain = peak_gain(peak);
+    if gain != 1.0 {
         for c in channels.iter_mut() {
             for x in c.iter_mut() {
-                *x *= g;
+                *x *= gain;
             }
         }
     }
@@ -420,6 +442,11 @@ fn biquad_df1(input: &[f32], b: [f32; 3], a: [f32; 2]) -> Vec<f32> {
             y0
         })
         .collect()
+}
+
+/// Equal-tempered pitch shared by document values, score edits and live voices.
+pub(crate) fn midi_to_hz(midi: f32) -> f32 {
+    440.0 * powf(2.0, (midi - 69.0) / 12.0)
 }
 
 /// MIDI note number (fractional) for a frequency in Hz — A4 = 440 = 69.
