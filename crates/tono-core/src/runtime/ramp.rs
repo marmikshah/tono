@@ -91,6 +91,10 @@ impl Ramp {
         self.value
     }
 
+    pub(crate) fn remaining(&self) -> usize {
+        self.remaining as usize
+    }
+
     pub(crate) fn at_target(&self) -> bool {
         self.remaining == 0
     }

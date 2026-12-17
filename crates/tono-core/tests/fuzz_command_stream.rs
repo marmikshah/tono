@@ -6,12 +6,9 @@
 //!      Beat / Bar times, scheduled in batches interleaved with rendering).
 //!      Swap and Stinger stay out of the strategy — they need payloads.
 //!   2. Determinism under arbitrary scheduling: the same script rendered
-//!      twice through fresh Performances is byte-identical. Scripts without
-//!      gain rides are additionally byte-identical across DIFFERENT host
-//!      block sizes — command execution is frame-exact and the song source
-//!      is position-driven, so host blocking can't leak into the output
-//!      (gain ramps interpolate across each slice, so a scripted `SetGain`
-//!      is only pinned under identical blocking).
+//!      twice through fresh Performances is byte-identical. Scripts
+//!      scheduled up front, including gain rides, also match across
+//!      arbitrary block sizes.
 //!   3. Metrics stay consistent: executed + current queue depth == accepted
 //!      commands and dropped == rejected at every point, and the counters
 //!      never go backwards.
@@ -123,21 +120,6 @@ fn arb_command() -> BoxedStrategy<Command> {
         1 => (0..=4u32, 0..=6u32).prop_map(|(a, b)| Command::SetLoopBars(a, b)),
         1 => Just(Command::ClearLoop),
         2 => (0.0f32..=2.0).prop_map(Command::SetGain),
-    ]
-    .boxed()
-}
-
-/// A script without `SetGain` — the class whose output is independent of the
-/// host's block size (no ramps to resample across slice boundaries).
-fn arb_command_no_gain() -> BoxedStrategy<Command> {
-    prop_oneof![
-        2 => Just(Command::Play),
-        1 => Just(Command::Pause),
-        1 => Just(Command::Stop),
-        1 => (0..=6u32).prop_map(Command::SeekBar),
-        1 => (0.0f64..=24.0).prop_map(Command::SeekBeat),
-        1 => (0..=4u32, 0..=6u32).prop_map(|(a, b)| Command::SetLoopBars(a, b)),
-        1 => Just(Command::ClearLoop),
     ]
     .boxed()
 }
@@ -274,15 +256,15 @@ proptest! {
         assert_metrics_contract(&b)?;
     }
 
-    /// Contract 2b: without gain rides, the same script is byte-identical
+    /// Contract 2b: even with gain rides the same script is byte-identical
     /// across DIFFERENT host block sizes — all commands are scheduled up
     /// front (so `At` resolution can't depend on the blocking) and every
     /// command lands on its exact frame regardless of how the host slices
     /// the render.
     #[test]
-    fn gainless_scripts_are_block_size_independent(
+    fn scheduled_scripts_are_block_size_independent(
         program in arb_program(),
-        script in proptest::collection::vec((arb_command_no_gain(), arb_at()), 1..=16),
+        script in proptest::collection::vec((arb_command(), arb_at()), 1..=16),
         total_frames in 6_000usize..=10_000,
         block_a in proptest::sample::select(BLOCKS.to_vec()),
         block_b in proptest::sample::select(BLOCKS.to_vec()),
@@ -298,7 +280,7 @@ proptest! {
         assert_eq!(
             bits(&a.samples),
             bits(&b.samples),
-            "block sizes {block_a}/{block_b} diverged on a gainless script"
+            "block sizes {block_a}/{block_b} diverged"
         );
         assert_metrics_contract(&a)?;
         assert_metrics_contract(&b)?;

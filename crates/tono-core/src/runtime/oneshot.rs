@@ -40,8 +40,8 @@ impl OneShot {
         self.pos += take * 2;
     }
 
-    /// Whether every sample has been mixed out.
+    /// A trailing unpaired sample cannot produce another stereo frame.
     pub(crate) fn done(&self) -> bool {
-        self.pos >= self.buf.len()
+        self.buf.len() - self.pos < 2
     }
 }

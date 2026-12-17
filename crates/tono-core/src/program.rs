@@ -93,7 +93,8 @@ pub struct TrackMeta {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResourceEstimates {
-    /// Total render length in frames (mono frame count).
+    /// Duration rounded to the nearest frame. For the exact untrimmed
+    /// render length, use [`SoundDoc::frame_count`] (rounds up).
     pub frames: u64,
     /// Total note events across all tracks.
     pub events: u64,
@@ -101,9 +102,8 @@ pub struct ResourceEstimates {
     /// per-track maxima summed (tracks start together, so their peaks can
     /// coincide). Voice pools sized to this never steal.
     pub peak_voices: u32,
-    /// The dominant render allocation: the stereo f32 output buffers
-    /// (`frames × 2 channels × 4 bytes`). Everything else (per-track bounces)
-    /// is bounded by the same order.
+    /// Estimated stereo output size (`frames × 2 channels × 4 bytes`).
+    /// Excludes sequences, stems, processor state and temporary buffers.
     pub memory_bytes: u64,
 }
 

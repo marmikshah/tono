@@ -25,7 +25,7 @@ mod stinger;
 use crate::dsl::SoundDoc;
 use crate::runtime::oneshot::OneShot;
 use crate::runtime::timeline::Timeline;
-use crate::runtime::{AudioSource, Transport};
+use crate::runtime::{AudioSource, SCRATCH_FRAMES, Transport, whole_frames};
 pub use schedule::Quantize;
 pub use stinger::Stinger;
 
@@ -89,6 +89,7 @@ impl LoopBuffer {
 
 impl AudioSource for LoopBuffer {
     fn fill(&mut self, out: &mut [f32]) -> usize {
+        let out = whole_frames(out);
         let frames = out.len() / 2;
         let n = self.left.len();
         if n == 0 {
@@ -217,13 +218,13 @@ pub struct AdaptiveMusic {
 impl AdaptiveMusic {
     /// A new, empty bed. Layer cross-fades take ~1.5 s.
     pub fn new(sample_rate: u32) -> Self {
-        let fade_coeff = 1.0 - (-1.0 / (1.5 * sample_rate as f32)).exp();
+        let fade_coeff = 1.0 - crate::dsp::one_pole(1.5, sample_rate as f32);
         AdaptiveMusic {
             layers: Vec::new(),
             stingers: Vec::new(),
             intensity: 0.0,
             fade_coeff,
-            scratch: Vec::new(),
+            scratch: vec![0.0; SCRATCH_FRAMES * 2],
             sample_rate,
             paused: false,
             clock: Self::clock_at(sample_rate, 0.0, 4),
@@ -304,13 +305,7 @@ impl AudioSource for AdaptiveMusic {
         let mut done = 0usize;
         while done < frames {
             self.fire_due();
-            let position = self.position_frames();
-            // Everything due has fired, so the queue's head is the next
-            // boundary strictly ahead.
-            let span = match self.pending.next_at().filter(|&t| t > position) {
-                Some(t) => ((t - position) as usize).min(frames - done),
-                None => frames - done,
-            };
+            let span = self.pending.span(self.position_frames(), frames - done);
             self.render_span(&mut out[done * 2..(done + span) * 2], span);
             done += span;
         }
@@ -331,9 +326,6 @@ impl AdaptiveMusic {
     /// layers, stingers, duck) and advance the clock. [`AudioSource::fill`]
     /// splits the block at schedule boundaries and calls this per sub-span.
     fn render_span(&mut self, out: &mut [f32], frames: usize) {
-        if self.scratch.len() < frames * 2 {
-            self.scratch.resize(frames * 2, 0.0);
-        }
         let coeff = self.fade_coeff;
         let scratch = &mut self.scratch[..frames * 2];
 

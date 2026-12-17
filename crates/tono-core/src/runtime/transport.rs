@@ -58,7 +58,9 @@ impl Transport {
             tempo_map: meta.tempo_map.clone(),
             meter_map: meta.meter_map.clone(),
             pickup: meta.pickup,
-            length_frames: program.estimates.frames,
+            // Program format 3 rounds its resource estimate. The bounce
+            // uses ceil, so a fractional duration can have one more frame.
+            length_frames: program.doc.frame_count() as u64,
             state: TransportState::Stopped,
             position: 0,
             loop_range: None,
