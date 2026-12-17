@@ -6,6 +6,11 @@ Design decisions live in [docs/adr/](docs/adr/README.md).
 
 ## Unreleased
 
+## 1.13.0 — 2026-12-17
+
+Engine 5 remains the default. This version adds opt-in DSP engine 6,
+incremental sequence rendering and live playback diagnostics.
+
 - Set `"engine": 6` on a SoundDoc or Song, or use
   `tono_core::dsl::HIGH_QUALITY_ENGINE`, for harmonic saw and pulse
   oscillators and 2× oversampled drive. This costs extra CPU and adds
