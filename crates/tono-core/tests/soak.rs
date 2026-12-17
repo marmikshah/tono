@@ -1,6 +1,6 @@
 //! Release-gate soak tests: the long forms of the
-//! runtime stress paths. Both tests are `#[ignore]`d — they are run ON DEMAND
-//! before a release, never in CI, so the regular Cargo test gate stays fast:
+//! runtime stress paths. The Rust CI gate runs these separately from the
+//! fast default suite:
 //!
 //! ```sh
 //! cargo test -p tono-core --test soak -- --include-ignored
@@ -11,7 +11,6 @@
 //! `runtime::performance::tests` suite); they are not duplicated here.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tono_core::dsl::{Adsr, SeqWave, SoundDoc};
 use tono_core::program::Program;
@@ -257,35 +256,31 @@ fn threaded_pump_drain_long_soak() {
 
     // The threaded take: a producer pumping a Performance in varied (odd)
     // block sizes while the consumer drains in different varied sizes. The
-    // producer publishes its pumped total; the consumer only drains what has
-    // been pumped (ring occupancy == pumped − drained exactly: pump never
-    // renders past ring space, the consumer never underruns), so no silence
-    // can be injected and no frame can be dropped.
+    // consumer checks the ring itself, with no separate synchronization
+    // that could mask a publication bug.
     let (mut ctl, mut rend) = spsc(Performance::new(program), 4096);
     script(&mut ctl); // DerefMut → Performance
-    let pumped = Arc::new(AtomicUsize::new(0));
-    let pumped_producer = pumped.clone();
     let producer = std::thread::spawn(move || {
         const SIZES: [usize; 4] = [333, 512, 127, 1000];
         let mut done = 0usize;
         let mut i = 0usize;
         while done < total {
-            let n = ctl.pump(SIZES[i % SIZES.len()]);
+            let n = ctl.pump(SIZES[i % SIZES.len()].min(total - done));
             if n == 0 {
                 std::thread::yield_now(); // ring full: consumer drains next
                 continue;
             }
             done += n;
-            pumped_producer.store(done, Ordering::Release);
             i += 1;
         }
+        ctl
     });
     const SIZES: [usize; 4] = [192, 481, 64, 1024];
     let mut got = Vec::with_capacity(total * 2);
     let mut i = 0usize;
     while got.len() < total * 2 {
         let want = (total * 2 - got.len()).min(SIZES[i % SIZES.len()] * 2);
-        let available = pumped.load(Ordering::Acquire) * 2 - got.len();
+        let available = rend.buffered_frames() * 2;
         if available >= want {
             let mut block = vec![0.0f32; want];
             rend.fill(&mut block);
@@ -295,7 +290,9 @@ fn threaded_pump_drain_long_soak() {
             std::thread::yield_now();
         }
     }
-    producer.join().unwrap();
+    let pump = producer.join().unwrap();
+    assert_eq!(pump.underrun_frames(), 0);
+    assert_eq!(pump.buffered_frames(), 0);
     assert_eq!(got.len(), expected.len(), "no dropped frames");
     if let Some(d) = divergence(&got, &expected) {
         panic!("threaded pump/drain diverged from the reference at sample {d}");

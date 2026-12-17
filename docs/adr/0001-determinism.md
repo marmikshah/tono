@@ -19,6 +19,10 @@ The current renderer uses deterministic f64 transcendental kernels in
 named tracks. One bounded block evaluator serves both the bounce and streaming;
 whole-buffer constructs use a rendered Player fallback.
 
+Live instrument LFOs keep their own 64-frame clock across callback boundaries.
+Identical controls scheduled at the same sample frames must reproduce the
+same audio regardless of how the host partitions those frames.
+
 Golden PCM hashes and block-size sweeps prove the current output. Investigate a
 changed hash before accepting it: organisation alone must not change sound.
 An intentional sound or format change requires an explicit revision decision

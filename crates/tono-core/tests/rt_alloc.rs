@@ -1,25 +1,13 @@
-//! Real-time allocation gates: the audio-callback
-//! paths must not touch the heap once their scratch is grown.
+//! Heap allocation gates for live playback and pump handoff.
 //!
-//! A counting [`GlobalAlloc`] wraps the system allocator for THIS test crate
-//! only (a `#[global_allocator]` is one-per-crate, which is why this gets its
-//! own integration test file). Each test warms up with counting off, then
-//! enables the counter across the measured `fill` calls and demands zero.
+//! A thread-local counter wraps the system allocator in this test binary.
+//! Start counting before the first fill, including oversized callbacks.
+//! We count allocations, growth and frees. Dropping a finished voice can free
+//! memory on the mixing thread. A device callback can use the split Renderer
+//! to keep that work on the pump thread.
 //!
-//! The documented boundary (runtime/mod.rs, `SCRATCH_FRAMES`): the runtime's
-//! scratch is pre-sized to 8192 frames at construction; a block LARGER than
-//! that grows the scratch exactly once, on the first such call. So the first
-//! oversized `fill` may allocate (that growth is asserted once, explicitly),
-//! and every call after it — at any block size up to the largest seen — must
-//! be allocation-free.
-//!
-//! Counting is thread-local so allocations from another test or the test
-//! harness cannot contaminate the measured audio path.
-//!
-//! Not covered (documented control-side operations, off the audio path):
-//! scheduling commands, `Performance::stinger`/`swap_to` and the
-//! `AdaptiveMusic` stinger calls (they render or reserve at schedule time),
-//! and `Pump::pump` (the control thread's own buffer).
+//! Scheduling, voice construction and command preparation run on the control
+//! side, outside the measured region.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -27,8 +15,10 @@ use std::sync::Arc;
 
 use tono_core::adaptive::{AdaptiveMusic, LoopBuffer, Quantize, Stinger};
 use tono_core::dsl::{Adsr, SeqWave, SoundDoc};
+use tono_core::instrument::{Instrument, InstrumentDesign, Note};
+use tono_core::patch::Patch;
 use tono_core::runtime::{
-    At, AudioSource, Command, Engine, Performance, SCRATCH_FRAMES, StreamSource,
+    At, AudioSource, Command, Engine, Mixer, Performance, SCRATCH_FRAMES, StreamSource,
 };
 use tono_core::song::{CompileOptions, Song, note};
 
@@ -40,6 +30,7 @@ thread_local! {
     static ENABLED: Cell<bool> = const { Cell::new(false) };
     static BYTES: Cell<usize> = const { Cell::new(0) };
     static COUNT: Cell<usize> = const { Cell::new(0) };
+    static FREES: Cell<usize> = const { Cell::new(0) };
 }
 
 struct Counting;
@@ -53,6 +44,9 @@ unsafe impl GlobalAlloc for Counting {
         unsafe { System.alloc(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        if ENABLED.get() {
+            FREES.set(FREES.get() + 1);
+        }
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
@@ -71,6 +65,7 @@ static ALLOC: Counting = Counting;
 fn start_counting() {
     BYTES.set(0);
     COUNT.set(0);
+    FREES.set(0);
     ENABLED.set(true);
 }
 
@@ -130,7 +125,7 @@ const SIZES: [usize; 5] = [333, 512, 1024, SCRATCH_FRAMES, SCRATCH_FRAMES + 4096
 // ---------------------------------------------------------------------------
 
 #[test]
-fn performance_fill_is_allocation_free_after_warmup() {
+fn performance_fill_is_allocation_free_from_the_first_call() {
     let mut p = Performance::new(program());
     // Control side: scheduling may allocate (queue growth) — never measured.
     p.schedule(Command::Play, At::Immediate).unwrap();
@@ -139,12 +134,7 @@ fn performance_fill_is_allocation_free_after_warmup() {
     p.schedule(Command::SetGain(0.7), At::Frame(6 * 1024))
         .unwrap();
 
-    // Warm up every block size with counting OFF. The oversized block grows
-    // the scratch once here (performance.rs render_slice's first-use growth).
     let mut block = vec![0.0f32; SIZES[SIZES.len() - 1] * 2];
-    for size in SIZES {
-        p.fill(&mut block[..size * 2]);
-    }
 
     start_counting();
     for _ in 0..3 {
@@ -215,31 +205,87 @@ fn streamed_loop_wraps_and_exits_match_the_bounce_without_allocating() {
 }
 
 #[test]
-fn performance_first_oversized_fill_grows_scratch_once() {
-    let mut p = Performance::new(program());
-    p.schedule(Command::Play, At::Immediate).unwrap();
-    // Blocks at or under SCRATCH_FRAMES never allocate: the scratch was
-    // pre-sized at construction.
-    let mut block = vec![0.0f32; (SCRATCH_FRAMES + 4096) * 2];
-    p.fill(&mut block[..512 * 2]);
+fn oversized_first_callback_matches_small_blocks_through_a_swap() {
+    let first = program();
+    let next = other_program();
+    let make = || {
+        let mut p = Performance::new(first.clone());
+        p.schedule(Command::Play, At::Immediate).unwrap();
+        p.swap_to(next.clone(), At::Frame(SCRATCH_FRAMES as u64 + 9))
+            .unwrap();
+        p.schedule(Command::SetGain(0.3), At::Frame(SCRATCH_FRAMES as u64 + 11))
+            .unwrap();
+        p
+    };
+    let (mut large, mut small) = (make(), make());
+    let frames = SCRATCH_FRAMES * 3 + 47;
+    let mut actual = vec![f32::NAN; 2 * frames + 1];
+    let mut expected = vec![0.0; actual.len()];
     start_counting();
-    p.fill(&mut block[..SCRATCH_FRAMES * 2]);
-    assert_eq!(stop_counting(), 0, "scratch-boundary block must not grow");
+    let served = large.fill(&mut actual);
+    assert_eq!(stop_counting(), 0);
+    assert_eq!(served, frames);
+    for block in expected.chunks_mut(2 * 137) {
+        small.fill(block);
+    }
+    assert_eq!(large.clock(), frames as u64);
+    assert_eq!(large.snapshot(), small.snapshot());
+    for (i, (&a, b)) in actual.iter().zip(expected).enumerate() {
+        assert!(a.is_finite());
+        assert_eq!(a.to_bits(), b.to_bits(), "sample {i}");
+    }
+}
 
-    // The first block LARGER than SCRATCH_FRAMES grows the scratch exactly
-    // once — the documented boundary (this call MAY allocate).
-    start_counting();
-    p.fill(&mut block[..(SCRATCH_FRAMES + 4096) * 2]);
-    let growth = stop_counting();
-    assert!(growth > 0, "the first oversized fill grows the scratch");
-    start_counting();
-    p.fill(&mut block[..(SCRATCH_FRAMES + 4096) * 2]);
-    p.fill(&mut block[..(SCRATCH_FRAMES + 4096) * 2]);
-    assert_eq!(
-        stop_counting(),
-        0,
-        "the oversized scratch is grown once, then reused"
-    );
+#[test]
+fn nested_live_sources_allocate_no_scratch_on_first_fill_or_after_routing() {
+    let make = || {
+        let mut engine = Engine::new(48_000);
+        let patch = engine.load(&blip());
+        engine.play_looping(patch);
+        let mut bed = AdaptiveMusic::new(48_000);
+        bed.add_layer(engine, 0.0);
+        let design = InstrumentDesign::new(Patch::new(blip())).with_vibrato(4.5, 30.0);
+        let mut inst = Instrument::new(design, 48_000).unwrap();
+        inst.note_on(Note(64), 0.2);
+        let mut mixer = Mixer::new(48_000);
+        let input = mixer.bus("music");
+        mixer.add_to(input, bed);
+        mixer.add(inst);
+        (mixer, input)
+    };
+    let (mut a, input_a) = make();
+    let (mut b, input_b) = make();
+    let mut actual = vec![f32::NAN; (2 * SCRATCH_FRAMES + 1) * 2 + 1];
+    let mut expected = vec![0.0; actual.len()];
+    for routed in [false, true] {
+        if routed {
+            for (mixer, input) in [(&mut a, input_a), (&mut b, input_b)] {
+                let fx = mixer
+                    .fx_bus(
+                        "room",
+                        vec![tono_core::dsl::Node::Reverb {
+                            room: 0.4,
+                            mix: 0.25,
+                        }],
+                    )
+                    .unwrap();
+                mixer.set_send(input, fx, 0.1);
+            }
+        }
+        actual.fill(f32::NAN);
+        start_counting();
+        let served = a.fill(&mut actual);
+        assert_eq!(stop_counting(), 0, "routing enabled: {routed}");
+        assert_eq!(served, actual.len() / 2);
+        for block in expected.chunks_mut(2 * 111) {
+            b.fill(block);
+        }
+        assert!(actual.iter().any(|x| x.abs() > 0.01));
+        for (i, (&x, &y)) in actual.iter().zip(&expected).enumerate() {
+            assert!(x.is_finite());
+            assert_eq!(x.to_bits(), y.to_bits(), "sample {i}");
+        }
+    }
 }
 
 #[test]
@@ -342,7 +388,6 @@ fn adaptive_fill_firing_scheduled_stingers_is_allocation_free() {
     music.play_stinger_at(&a, Quantize::AtBeat(2));
 
     let mut block = vec![0.0f32; 1024 * 2];
-    music.fill(&mut block); // warm-up: grows the bed's scratch
     start_counting();
     for _ in 0..60 {
         music.fill(&mut block); // past beat 2: all three fire mid-block
@@ -355,13 +400,10 @@ fn adaptive_fill_firing_scheduled_stingers_is_allocation_free() {
 }
 
 #[test]
-fn stream_source_fill_is_allocation_free_after_warmup() {
+fn stream_source_fill_is_allocation_free_from_the_first_call() {
     let program = program();
     let mut src = StreamSource::from_doc(&program.doc).expect("the program streams");
     let mut block = vec![0.0f32; SIZES[SIZES.len() - 1] * 2];
-    for size in SIZES {
-        src.fill(&mut block[..size * 2]); // warm-up: oversized grows scratch once
-    }
     start_counting();
     for _ in 0..3 {
         for size in SIZES {
@@ -376,24 +418,23 @@ fn stream_source_fill_is_allocation_free_after_warmup() {
 }
 
 #[test]
-fn renderer_fill_is_allocation_free() {
+fn split_engine_handles_large_first_blocks_and_underruns_without_heap_traffic() {
     let mut engine = Engine::new(48_000);
     let patch = engine.load(&blip());
     engine.play_looping(patch);
-    let (mut ctl, mut rend) = engine.split(4096);
-    ctl.pump(1024); // control side: the pump buffer grows here, never measured
-    let mut block = vec![0.0f32; 1024 * 2];
-    rend.fill(&mut block[..512 * 2]); // warm-up (the Renderer owns no scratch)
+    let capacity = SCRATCH_FRAMES * 2 + 5;
+    let (mut ctl, mut rend) = engine.split(capacity);
+    let mut block = vec![f32::NAN; capacity * 2];
     start_counting();
-    for size in [128usize, 333, 512, 1024] {
-        ctl.pump(size); // keep the ring fed (control thread's job)
-        rend.fill(&mut block[..size * 2]);
+    for size in [capacity, 128, 333, 512, 1024] {
+        assert_eq!(ctl.pump(size), size);
+        assert_eq!(rend.fill(&mut block[..size * 2]), size);
     }
-    assert_eq!(
-        stop_counting(),
-        0,
-        "Renderer::fill allocated on the audio path"
-    );
+    rend.fill(&mut block[..2]);
+    assert_eq!(stop_counting(), 0);
+    assert_eq!(FREES.get(), 0);
+    assert_eq!(ctl.underrun_frames(), 1);
+    assert_eq!(block[..2], [0.0, 0.0]);
 }
 
 /// A small second program for swap tests (a plain lead, also streamable).

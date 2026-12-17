@@ -12,18 +12,22 @@ Program changes and stingers also need preparation away from the device callback
 `Performance` resolves frame/beat/bar/marker/section positions when scheduling
 and stores commands in a bounded queue of 4096 entries. Commands execute at their
 sample frames during `fill`, with submission order breaking timestamp ties.
+Each fill covers a half-open interval. All commands at its exclusive end
+wait together until the next frame is rendered.
 A full queue rejects the command and increments the dropped-command metric.
 
-The command queue is owned by Performance; it is not an SPSC command channel.
-Python live playback and `Engine::split` use a control-side audio pump. Its SPSC
-ring carries interleaved samples to `Renderer`; `Renderer::fill` drains it
-without a lock or allocation. An empty ring yields silence. Python's callback
+Performance owns the command queue. Python live playback and `Engine::split`
+use a control-side audio pump. Its SPSC ring publishes complete stereo frames
+in batches. `Renderer::fill` takes one snapshot of the available frames,
+copies them without locking or allocating and silences any shortfall.
+Both sides expose `buffered_frames()`. The pump's `underrun_frames()`
+counts the shortfall, including partial callbacks. Python's callback
 does not acquire the pump/control mutex or GIL.
 
 The shared CPAL `Speaker` wrapper (`tono_core::speaker`, behind the core
 `cpal` feature) uses a nonblocking source mutex and writes silence on
-contention. It grows channel-adaptation scratch on first use or a
-larger block.
+contention. It writes stereo directly and adapts other channel layouts
+in blocks using scratch reserved when opening the device.
 
 Direct scheduling and replay share command preparation. Each queued swap owns
 its verified, sample-rate-matched Program, transport, and source. A queued
@@ -46,16 +50,22 @@ only `try_lock`s renders outside that lock: `Engine::prepare` and
 `spawn_prepared` bracket a voice render that runs on any thread, and a
 `Stinger` is rendered first and handed in with `play_stinger_at`, which
 reserves the queue capacity its later firing needs. `Quantize::AtBeat` names
-an absolute beat, so the render time cannot move a cue. Swaps crossfade sources, gain changes ramp, and a rejected replacement leaves
-the current Program running. Runtime voice pools enforce their configured cap
-and priority rules rather than growing without limit.
+an absolute beat, so the render time cannot move a cue.
+
+A swap fades a playing source out over 1024 frames while fading its
+replacement in with complementary gains. The outgoing transport retains
+its loop and end boundaries. A paused or stopped source contributes no
+tail. A rejected replacement leaves the current Program running.
+Runtime voice pools enforce their configured cap and priority rules.
 
 ## Consequences
 
-Headless hosts can drive `Performance::fill` directly. Scratch buffers cover
-normal blocks; a larger block can grow them on first use. The allocation proof
-covers steady-state fills after the documented warm-up, not arbitrary first-use
-blocks. Audio adapters must size and pump their ring for the host's block rate.
+Headless hosts can drive `Performance::fill` directly. Built-in sources
+split oversized callbacks to reuse preallocated scratch from the first
+fill. Adding an effects bus reserves its buffers on the control side.
+Direct mixing can free a finished voice or outgoing Program. Hosts that
+need to keep destruction off the audio thread should pass only `Renderer`
+to the callback and size the ring for the host's block rate.
 
 Captured command streams replay deterministically. Counting-allocation tests,
 command fuzzing, and threaded pump/drain soaks prove software behavior; they do

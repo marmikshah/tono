@@ -1,5 +1,4 @@
 use super::engine::balance;
-use super::ring::SampleRing;
 use super::*;
 use crate::dsl::Node;
 use crate::dsl::SoundDoc;
@@ -385,17 +384,32 @@ fn hard_pan_silences_the_opposite_channel() {
 }
 
 #[test]
-fn ring_pushes_pops_and_wraps() {
-    let r = SampleRing::new(4); // 4 usable slots
-    assert!(r.pop().is_none());
-    for i in 0..4 {
-        assert!(r.push(i as f32));
-    }
-    assert!(!r.push(9.0), "full");
-    assert_eq!(r.pop(), Some(0.0));
-    assert!(r.push(9.0), "space freed after a pop");
-    let got: Vec<f32> = std::iter::from_fn(|| r.pop()).collect();
-    assert_eq!(got, vec![1.0, 2.0, 3.0, 9.0]);
+fn ring_counts_frames_through_wrap_and_backpressure() {
+    use crate::adaptive::LoopBuffer;
+    let signal = LoopBuffer::from_stereo(
+        vec![1.0, 2.0, 3.0, 4.0, 5.0],
+        vec![-1.0, -2.0, -3.0, -4.0, -5.0],
+    );
+    let (mut pump, mut renderer) = spsc(signal, 3);
+    assert_eq!(pump.pump(7), 3);
+    assert_eq!(pump.pump(1), 0);
+    assert_eq!(pump.buffered_frames(), 3);
+    let mut first = [99.0; 5];
+    assert_eq!(renderer.fill(&mut first), 2);
+    assert_eq!(first, [1.0, -1.0, 2.0, -2.0, 0.0]);
+    assert_eq!(renderer.buffered_frames(), 1);
+    assert_eq!(pump.underrun_frames(), 0);
+    assert_eq!(pump.pump(7), 2);
+    let mut second = [99.0; 10];
+    assert_eq!(renderer.fill(&mut second), 5);
+    assert_eq!(
+        second,
+        [3.0, -3.0, 4.0, -4.0, 5.0, -5.0, 0.0, 0.0, 0.0, 0.0]
+    );
+    assert_eq!(pump.buffered_frames(), 0);
+    assert_eq!(pump.underrun_frames(), 2);
+    renderer.fill(&mut second);
+    assert_eq!(pump.underrun_frames(), 7);
 }
 
 #[test]
@@ -459,25 +473,18 @@ fn pump_never_drops_rendered_frames() {
 
 #[test]
 fn renderer_drains_whole_frames_only() {
-    // A partial frame in the ring must not shift channel alignment.
-    let ring = SampleRing::new(8);
-    for s in [1.0f32, 2.0, 3.0] {
-        ring.push(s); // one and a half frames
-    }
-    let mut rend = Renderer {
-        ring: std::sync::Arc::new(ring),
-    };
-    let mut out = vec![9.0f32; 4];
-    rend.fill(&mut out);
-    assert_eq!(out, vec![1.0, 2.0, 0.0, 0.0], "half frame must stay queued");
-    rend.ring.push(4.0);
-    let mut out = vec![9.0f32; 2];
-    rend.fill(&mut out);
-    assert_eq!(
-        out,
-        vec![3.0, 4.0],
-        "queued half frame pairs with the next sample"
-    );
+    use crate::adaptive::LoopBuffer;
+    let signal = LoopBuffer::from_stereo(vec![1.0, 3.0], vec![2.0, 4.0]);
+    let (mut pump, mut renderer) = spsc(signal, 2);
+    pump.pump(2);
+    let mut odd = [9.0; 3];
+    renderer.fill(&mut odd);
+    assert_eq!(odd, [1.0, 2.0, 0.0]);
+    renderer.fill(&mut odd[..1]);
+    assert_eq!(renderer.buffered_frames(), 1);
+    renderer.fill(&mut odd);
+    assert_eq!(odd, [3.0, 4.0, 0.0]);
+    assert_eq!(pump.underrun_frames(), 0);
 }
 
 #[test]
@@ -883,7 +890,7 @@ fn spsc_threaded_pump_and_drain_is_byte_identical() {
         // a multiple of the block, so demanding full blocks to the end can
         // starve the last partial one (a hang under load, when backpressure
         // shaved the final pumps down to exactly `total`).
-        let avail = rend.ring.len();
+        let avail = rend.buffered_frames() * 2;
         if avail >= 192 * 2 || (avail >= 2 && producer.is_finished()) {
             let n = (total * 2 - got.len()).min(if avail >= 192 * 2 { 192 * 2 } else { avail });
             let mut block = vec![0.0f32; n];
@@ -1021,4 +1028,37 @@ fn stream_source_serves_varying_block_sizes() {
         &whole[..],
         "block size must not change the stream"
     );
+}
+
+#[test]
+fn stream_peak_probe_and_output_match_the_finite_bounce_on_overflow() {
+    // Each amount is finite and legal. The product overflows only near
+    // the sine peaks. Valid samples must still get the measured gain.
+    let doc: SoundDoc = serde_json::from_str(
+        r#"{
+        "name":"overflow", "duration":0.02, "root":{"type":"chain","stages":[
+            {"type":"sine","freq":440},
+            {"type":"gain","amount":2e19},
+            {"type":"gain","amount":2e19}
+        ]}
+    }"#,
+    )
+    .unwrap();
+    doc.validate().unwrap();
+    let expected = crate::render::render(&doc);
+    assert!(peak(&expected) > 0.9);
+    let mut source = StreamSource::from_doc(&doc).unwrap();
+    let mut actual = vec![f32::NAN; expected.len() * 2];
+    source.fill(&mut actual);
+    for (i, (pair, sample)) in actual.chunks_exact(2).zip(expected).enumerate() {
+        assert_eq!(pair[0].to_bits(), sample.to_bits(), "left frame {i}");
+        assert_eq!(pair[1].to_bits(), sample.to_bits(), "right frame {i}");
+    }
+}
+
+#[test]
+fn short_channel_input_silences_the_remainder_of_the_device_buffer() {
+    let mut device = [f32::NAN; 7];
+    write_interleaved(&mut device, 3, &[0.3, -0.1, 0.8]);
+    assert_eq!(device, [0.3, -0.1, 0.0, 0.0, 0.0, 0.0, 0.0]);
 }

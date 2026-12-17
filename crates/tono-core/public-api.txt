@@ -3712,13 +3712,17 @@ impl core::marker::Copy for tono_core::runtime::Priority
 impl core::marker::StructuralPartialEq for tono_core::runtime::Priority
 pub struct tono_core::runtime::Pump<S: tono_core::runtime::AudioSource>
 impl<S: tono_core::runtime::AudioSource> tono_core::runtime::Pump<S>
+pub fn tono_core::runtime::Pump<S>::buffered_frames(&self) -> usize
 pub fn tono_core::runtime::Pump<S>::pump(&mut self, usize) -> usize
+pub fn tono_core::runtime::Pump<S>::underrun_frames(&self) -> usize
 impl<S: tono_core::runtime::AudioSource> core::ops::deref::Deref for tono_core::runtime::Pump<S>
 pub type tono_core::runtime::Pump<S>::Target = S
 pub fn tono_core::runtime::Pump<S>::deref(&self) -> &S
 impl<S: tono_core::runtime::AudioSource> core::ops::deref::DerefMut for tono_core::runtime::Pump<S>
 pub fn tono_core::runtime::Pump<S>::deref_mut(&mut self) -> &mut S
 pub struct tono_core::runtime::Renderer
+impl tono_core::runtime::Renderer
+pub fn tono_core::runtime::Renderer::buffered_frames(&self) -> usize
 impl tono_core::runtime::AudioSource for tono_core::runtime::Renderer
 pub fn tono_core::runtime::Renderer::fill(&mut self, &mut [f32]) -> usize
 pub fn tono_core::runtime::Renderer::reset(&mut self)

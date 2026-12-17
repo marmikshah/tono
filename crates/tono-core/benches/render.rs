@@ -17,7 +17,7 @@ use std::hint::black_box;
 use std::sync::Arc;
 use tono_core::dsl::{Adsr, Bus, SeqWave, SoundDoc};
 use tono_core::render;
-use tono_core::runtime::{At, AudioSource, Command, Performance};
+use tono_core::runtime::{At, AudioSource, Command, Performance, spsc};
 use tono_core::song::{CompileOptions, Song, note};
 use tono_core::streaming::StreamGraph;
 
@@ -279,6 +279,25 @@ fn bench_stems_8(c: &mut Criterion) {
     });
 }
 
+/// Isolate the producer/consumer handoff from synthesis and OS scheduling.
+fn bench_ring(c: &mut Criterion) {
+    struct Signal;
+    impl AudioSource for Signal {
+        fn fill(&mut self, out: &mut [f32]) -> usize {
+            out.fill(0.25);
+            out.len() / 2
+        }
+    }
+    let (mut pump, mut renderer) = spsc(Signal, 2048);
+    let mut block = [0.0; 512 * 2];
+    c.bench_function("runtime/ring_roundtrip_512", |b| {
+        b.iter(|| {
+            black_box(pump.pump(512));
+            renderer.fill(black_box(&mut block));
+        })
+    });
+}
+
 criterion_group!(
     benches,
     bench_blip,
@@ -288,6 +307,7 @@ criterion_group!(
     bench_stream_fill,
     bench_compile_song,
     bench_performance_fill,
-    bench_stems_8
+    bench_stems_8,
+    bench_ring
 );
 criterion_main!(benches);

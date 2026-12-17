@@ -18,7 +18,7 @@ follows from that promise.
    the absolute sample index plus state that advances in order; never make a
    node depend on the block boundary. `crates/tono-core/src/streaming/tests.rs`
    and `tests/equivalence.rs` check it.
-3. **No allocation on the audio thread** after warm-up. `AudioSource::fill`
+3. **No allocation on the audio thread** from the first fill. `AudioSource::fill`
    implementations and anything reachable from them must not allocate, lock,
    or do I/O. `tests/rt_alloc.rs` proves this; keep it passing (ADR 0005).
 4. **Musical time is exact.** Beats are rationals, converted to frames once by

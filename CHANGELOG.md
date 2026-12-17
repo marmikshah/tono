@@ -6,6 +6,22 @@ Design decisions live in [docs/adr/](docs/adr/README.md).
 
 ## Unreleased
 
+- Live instruments advance vibrato, filter wobble and tremolo on a continuous
+  64-frame clock. Changing the callback size no longer changes the performance.
+  Each LFO switches off independently at a nonpositive rate. Live pitch and
+  smoothing use the engine's deterministic math.
+- Program swaps use complementary gains and respect the outgoing transport's
+  pause, loop and end. Commands tied at a block's end run together before the
+  next frame. Playback includes the final frame of a fractional duration.
+  Non-finite master gain commands leave the current gain ramp intact.
+- Rust hosts can monitor queued stereo frames with `Pump::buffered_frames`
+  and `Renderer::buffered_frames`. `Pump::underrun_frames` counts frames
+  replaced with silence when the ring runs dry.
+- The mixer, live sources and speaker adapter reuse preallocated scratch even
+  on the first or an oversized callback.
+- `speaker::play_doc` buffers and repeats the rendered sound, including its
+  envelopes. `StreamSource` silences non-finite samples and measures peak gain
+  like the bounce. Existing engine 5 PCM and Program format 3 hashes are unchanged.
 - An ordinary `Performance.stop()` rewinds a stream with a prepared cursor.
   Python prepares seeks, loops, snapshots and swaps outside the GIL and pump
   mutex. Rust hosts sharing a pump can use `performance::PerformanceControl`.
