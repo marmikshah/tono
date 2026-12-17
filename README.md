@@ -140,7 +140,7 @@ optional `midi`, `encode`, and `play` features add MIDI, FLAC/Ogg, and playback.
 - **API stability** — Before 2.0, minor releases may change public APIs, CLI
   commands, document fields, or the minimum Rust version. Check the
   [changelog](CHANGELOG.md) for migrations. Pin an exact version such as
-  `tono-core = "=1.12.0"` when you need a fixed API.
+  `tono-core = "=1.13.0"` when you need a fixed API.
 - **Verification** — CI tests the core and CLI on Linux, macOS, and Windows,
   compiles speaker support on all three, and tests the installed Python wheel
   on Linux x86_64. A change to a pinned render is a bug.
