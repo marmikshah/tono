@@ -114,8 +114,8 @@ const NODE_CORPUS: &[&str] = &[
             { "type":"fm", "freq":330, "ratio":2.0, "index":2.5 },
             { "type":"tremolo", "rate":5.5, "depth":0.7 },
             { "type":"chorus", "rate":0.7, "depth":0.6, "mix":0.5 } ] } }"#,
-    // Seq voices: pre-rendered at build and read back, the RNG-drawing ones
-    // (kit, pluck, piano thump, flute breath) in sample order.
+    // Independent note cursors must preserve the order of random draws
+    // across blocks for the kit, pluck, piano thump and flute breath.
     r#"{ "name":"sq", "duration":0.4, "seed":11, "engine":5, "root": { "type":"seq",
         "bpm":120, "steps_per_beat":4, "wave":"square",
         "env": { "a":0.005, "d":0.05, "s":0.4, "r":0.08 },

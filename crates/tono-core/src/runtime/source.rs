@@ -62,15 +62,15 @@ pub fn write_interleaved(data: &mut [f32], channels: usize, stereo: &[f32]) {
 /// for continuous generative content.
 ///
 /// `fill` is allocation-free at every block size. Past the document's
-/// `duration`, a `seq` yields silence after its pre-rendered buffer,
+/// `duration`, a `seq` yields silence after its last note,
 /// and the baked peak-limit gain was measured over the document only —
 /// free-running output past `duration` is un-limited and can clip where the
 /// finite bounce could not.
 ///
 /// Byte-identity: the offline bounce ends in a transparent sample-peak safety
 /// limit, a whole-buffer gain that cannot be computed causally. [`StreamSource::from_doc`] therefore measures the finite render's peak with
-/// one extra pass of the same deterministic graph. It uses bounded scratch
-/// and shares any pre-rendered sequences. The constant gain matches the
+/// one extra pass of the same deterministic graph. The probe uses bounded scratch
+/// and its own copy of each voice. The constant gain matches the
 /// bounce bit-for-bit over the document's duration. A `tracks` document is
 /// probed over BOTH channels — the offline limits the stereo bus jointly.
 pub struct StreamSource {
@@ -86,8 +86,6 @@ impl StreamSource {
         let stereo = graph.is_stereo();
         // Probe pass: same graph, same bytes — find the peak the offline
         // output stage would have limited against.
-        // Start the probe from the same graph. Sequenced audio is immutable
-        // and shared, while each cursor advances its own DSP state.
         let mut probe = graph.clone();
         let mut remaining = doc.frame_count();
         let mut block = [0.0f32; 1024];

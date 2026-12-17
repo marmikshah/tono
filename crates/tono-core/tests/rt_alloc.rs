@@ -571,3 +571,52 @@ fn a_long_rest_does_not_cost_a_sequence_buffer() {
     }
     assert!(long <= short + 4096, "rest added {} bytes", long - short);
 }
+
+/// With the same chord and polyphony, a longer sustain must not require more
+/// storage. Exercise both the original cursor and the clone used for peak scans.
+#[test]
+fn dense_sequences_keep_voice_state_and_fill_without_allocating() {
+    let mut doc: SoundDoc = serde_json::from_str(
+        r#"{"name":"sustain", "seed":55, "duration":2, "sample_rate":48000,
+        "root":{"type":"seq", "wave":"flute", "bpm":120, "steps_per_beat":4,
+            "env":{"a":0.001,"d":0.01,"s":0.7,"r":0.02},
+            "notes":[{"step":1,"len":16,"pitch":330},{"step":0,"len":16,"pitch":220},
+                     {"step":1,"len":16,"pitch":440},{"step":0,"len":16,"pitch":550}]}
+        }"#,
+    )
+    .unwrap();
+    let mut build = |seconds: u32| {
+        doc.duration = seconds as f32;
+        if let tono_core::dsl::Node::Seq { notes, .. } = &mut doc.root {
+            for n in notes {
+                n.len = seconds * 8;
+            }
+        }
+        doc.validate().unwrap();
+        start_counting();
+        let mut graph = tono_core::streaming::StreamGraph::try_from_doc(&doc).unwrap();
+        let mut probe = graph.clone();
+        stop_counting();
+        let bytes = BYTES.get();
+        eprintln!("{seconds}s dense sequence and clone allocated {bytes} bytes");
+        let mut left = [0.0; 8193];
+        let mut right = [0.0; 8193];
+        start_counting();
+        for block in left.chunks_mut(113) {
+            graph.fill(block);
+        }
+        probe.fill(&mut right);
+        assert_eq!(stop_counting(), 0);
+        assert_eq!(FREES.get(), 0);
+        assert!(left.iter().any(|x| x.abs() > 0.1));
+        assert!(
+            left.iter()
+                .zip(&right)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        bytes
+    };
+    let short = build(2);
+    let long = build(120);
+    assert!(long <= short + 4096, "sustain added {} bytes", long - short);
+}

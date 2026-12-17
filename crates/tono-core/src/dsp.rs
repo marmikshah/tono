@@ -31,6 +31,14 @@ impl Rng {
         Rng(seed)
     }
 
+    /// Reserve a contiguous run for a voice in score order. SplitMix64
+    /// advances by a constant before each draw, so this takes constant time.
+    pub(crate) fn take_draws(&mut self, count: usize) -> Self {
+        let start = self.clone();
+        self.0 = self.0.wrapping_add(GOLDEN_GAMMA.wrapping_mul(count as u64));
+        start
+    }
+
     /// The next 64 raw bits of the stream.
     pub fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(GOLDEN_GAMMA);
