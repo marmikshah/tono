@@ -1,14 +1,10 @@
-//! Per-sample [`Value`] evaluation — the closed-form modulators plus Rand's
-//! stateful walk, byte-identical to the offline `eval_value`.
+//! Per-sample [`Value`] evaluation shared by sequence synthesis and graphs.
 
 use crate::dsl::{Curve, Modulator, Shape, Value, note_to_hz};
 use crate::dsp::{self, Rng, adsr_env};
 use crate::render::{osc, rand_seed};
 
-/// A per-sample evaluator for a dsl [`Value`], byte-identical to the offline
-/// `eval_value` at the given absolute sample index — in fact `eval_value` is a
-/// thin loop over this one definition, so the offline and streaming paths
-/// can't diverge. Const/Note are constant; the modulators are the closed
+/// Constants and notes hold a value. Most modulators have closed
 /// forms. `Rand` is stateful (carries its self-seeded walk) so it must be
 /// stepped once per sample in order.
 #[derive(Clone)]

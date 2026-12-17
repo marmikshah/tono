@@ -2,7 +2,7 @@ use super::*;
 use crate::dsl::DriveShape;
 use crate::dsl::Modulator;
 use crate::dsl::Node;
-use crate::dsl::Stereo;
+use crate::dsl::{Stereo, Value};
 use crate::dsp::{loudness_lufs_gated, true_peak_oversampled};
 
 fn doc(json: &str) -> SoundDoc {
@@ -11,6 +11,32 @@ fn doc(json: &str) -> SoundDoc {
 
 fn rms(s: &[f32]) -> f32 {
     (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt()
+}
+
+#[test]
+fn a_truncated_note_keeps_its_envelope_and_modulation_timing() {
+    let mut d = doc(r#"{"name":"tail", "duration":0.5, "sample_rate":8000,
+      "root":{"type":"seq","wave":"square","bpm":120,"steps_per_beat":4,
+      "env":{"a":0.01,"d":0.02,"s":0.7,"r":0.3},
+      "duty":{"env":{"from":0.2,"to":0.7,"a":0.01,"d":0.02,"s":0.7,"r":0.35}},
+      "notes":[{"step":3,"len":3,"pitch":"A4"}]}}"#);
+    for mapped in [false, true] {
+        if mapped && let Node::Seq { tempo_map, .. } = &mut d.root {
+            tempo_map.push(crate::dsl::TempoPoint {
+                at: crate::units::Beat::zero(),
+                bpm: 120.0,
+            });
+        }
+        d.duration = 0.5;
+        d.validate().unwrap();
+        let short = render_graph(&d);
+        assert!(rms(&short[3000..]) > 0.1);
+        d.duration = 0.75;
+        let full = render_graph(&d);
+        for (i, (&a, b)) in short.iter().zip(full).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "mapped={mapped} frame={i}");
+        }
+    }
 }
 
 /// The determinism invariant for automation: a constant-value gain lane
@@ -536,6 +562,10 @@ fn rand_modulator_is_self_seeded_and_bounded() {
     };
     // Deterministic from its own fields only — no shared-stream coupling,
     // so a sibling edit elsewhere in the graph can never shift it.
+    let eval_value = |value: &Value, n, sr| {
+        let mut val = crate::streaming::value::Val::build(value, sr, n);
+        (0..n).map(|t| val.eval(t)).collect::<Vec<_>>()
+    };
     let a = eval_value(&v(1), 4410, 44_100);
     assert_eq!(a, eval_value(&v(1), 4410, 44_100));
     // A different seed decorrelates the walk.

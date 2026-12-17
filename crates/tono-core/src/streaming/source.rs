@@ -9,7 +9,7 @@ use super::proc::{Proc, try_proc};
 use super::value::Val;
 use crate::dsl::{Node, NoiseColor, SeqWave, Shape, SuperWave, Value};
 use crate::dsp::{Rng, adsr_env, node_path, node_seed};
-use crate::render::{osc, poly_blep, seq_to_signal};
+use crate::render::{SeqBuffer, osc, poly_blep, render_sequence};
 
 /// Per-color filter state for a noise node.
 #[derive(Clone)]
@@ -93,7 +93,7 @@ pub(super) enum Src {
     /// A seq pre-rendered at build (the exact seq synthesis, structurally
     /// seeded) and read back block by block.
     Seq {
-        buf: Arc<Vec<f32>>,
+        buf: Arc<SeqBuffer>,
     },
     Mix {
         inputs: Vec<Src>,
@@ -280,11 +280,7 @@ impl Src {
                     *o = *y;
                 }
             }
-            Src::Seq { buf } => {
-                for (i, o) in out.iter_mut().enumerate() {
-                    *o = buf.get(t0 + i).copied().unwrap_or(0.0);
-                }
-            }
+            Src::Seq { buf } => buf.read(t0, out),
             Src::Mix { inputs, scratch } => {
                 out.fill(0.0);
                 let len = out.len();
@@ -297,9 +293,14 @@ impl Src {
                 }
             }
             Src::Mul { inputs, scratch } => {
-                out.fill(1.0);
+                // The first factor can write straight into the destination.
+                let Some((first, rest)) = inputs.split_first_mut() else {
+                    out.fill(1.0);
+                    return;
+                };
+                first.process(out, t0, pitch);
                 let len = out.len();
-                for c in inputs.iter_mut() {
+                for c in rest {
                     let s = &mut scratch[..len];
                     c.process(s, t0, pitch);
                     for (o, v) in out.iter_mut().zip(s.iter()) {
@@ -365,7 +366,7 @@ pub(super) fn try_src(node: &Node, ctx: &Ctx, path: u64) -> Option<Src> {
         }
         // The SoundFont sampler is an external stateful voice: bounce-only.
         Node::Seq { wave, .. } if *wave != SeqWave::Sampler || ctx.offline => Src::Seq {
-            buf: Arc::new(seq_to_signal(
+            buf: Arc::new(render_sequence(
                 node,
                 n,
                 ctx.sr,
@@ -458,7 +459,7 @@ pub(super) fn try_src(node: &Node, ctx: &Ctx, path: u64) -> Option<Src> {
                 .enumerate()
                 .map(|(i, c)| try_src(c, ctx, node_path(path, i)))
                 .collect::<Option<_>>()?,
-            scratch: vec![0.0; ctx.cap],
+            scratch: vec![0.0; super::CHUNK],
         },
         Node::Mul { inputs } => Src::Mul {
             inputs: inputs
@@ -466,7 +467,7 @@ pub(super) fn try_src(node: &Node, ctx: &Ctx, path: u64) -> Option<Src> {
                 .enumerate()
                 .map(|(i, c)| try_src(c, ctx, node_path(path, i)))
                 .collect::<Option<_>>()?,
-            scratch: vec![0.0; ctx.cap],
+            scratch: vec![0.0; super::CHUNK],
         },
         Node::Chain { stages } => {
             // The last source or combinator stage is the signal and the
@@ -501,7 +502,7 @@ pub(super) fn try_src(node: &Node, ctx: &Ctx, path: u64) -> Option<Src> {
                     })
                 })
                 .collect::<Option<_>>()?,
-            scratch: vec![0.0; ctx.cap],
+            scratch: vec![0.0; super::CHUNK],
         },
         // A processor standing where a source belongs has no input: silence.
         _ if node.is_processor() => Src::Silence,
