@@ -299,7 +299,7 @@
       filter, and mixer state between blocks of up to 256 frames. <code>render/</code> adds the
       output stage. <code>StreamSource</code> measures the same joint peak in advance so playback
       matches the bounce throughout the document at any callback size. Built-in sequences
-      store only the spans covered by notes. SoundFont sequences can ring through rests
+      synthesize active notes one block at a time. SoundFont sequences can ring through rests
       and keep continuous buffers. The tracks mixer
       handles lanes, sidechain duck envelopes, buses, and insert chains. Whole-buffer or
       unsupported combinations — normalization, loop playback, wide stereo treatments and

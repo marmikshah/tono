@@ -53,9 +53,9 @@ Design decisions live in [docs/adr/](docs/adr/README.md).
 - `tono render --stems` keeps each track and bus WAV when their portable
   filenames coincide.
 - Offline graph evaluation uses bounded blocks, and stem export skips the
-  unused master inserts and normalization. Built-in sequences share storage
-  for overlapping notes and skip the silence between them. SoundFont sequences
-  keep continuous audio for release tails.
+  unused master inserts and normalization. Built-in instruments and drum kits
+  synthesize active notes in blocks. Extending a chord or a rest no longer
+  adds sample storage. SoundFont sequences keep a buffer for release tails.
 
 ## 1.12.0 — 2026-10-16
 

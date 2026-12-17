@@ -5,7 +5,6 @@
 //! Rendering is a pure function of `(graph, seed, sample_rate)`.
 
 mod effects;
-mod kit;
 mod osc;
 mod seq;
 #[cfg(test)]
@@ -13,7 +12,7 @@ mod tests;
 
 pub(crate) use effects::{FilterKind, biquad_coeffs, drive_antideriv, drive_curve};
 pub(crate) use osc::{osc, poly_blep};
-pub(crate) use seq::{SeqBuffer, render_sequence};
+pub(crate) use seq::{Sequence, prepare_sequence};
 
 use crate::dsl::{Playback, SoundDoc};
 use crate::dsp::peak_limit;

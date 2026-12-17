@@ -1,7 +1,8 @@
 //! Drum-kit voices: General-MIDI-mapped synthesized drum hits in the four
 //! kit styles, plus the shared cowbell/metallic partial banks.
 
-use super::Signal;
+use super::attack_frames;
+use super::voices::{Instrument, instrument};
 use crate::dsl::KitStyle;
 use crate::dsp::{self, Rng};
 use std::f32::consts::TAU;
@@ -18,40 +19,55 @@ pub(super) fn cowbell_sample(f: f32, t: f32) -> f32 {
 /// One General-MIDI-mapped drum hit — the note's onset pitch picks the voice,
 /// `style` the kit. `Classic` is the default synthesized kit; the other
 /// styles are alternate synthesized voicings.
-pub(super) fn kit_drum(f: &[f32], sr: u32, rng: &mut Rng, style: KitStyle) -> Signal {
+pub(super) fn kit_drum(
+    first: f32,
+    sr: u32,
+    frames: usize,
+    rng: &mut Rng,
+    style: KitStyle,
+) -> Box<dyn Instrument> {
+    let midi = crate::dsp::hz_to_midi(first.max(8.0)).round() as i32;
+    // Most drums consume one noise sample per frame. Kicks and the 808
+    // rimshot stop after their attacks. The metallic 808 voices use none.
+    let draws = match (style, midi) {
+        (KitStyle::Classic, 35 | 36) => attack_frames(frames, sr, 0.002),
+        (KitStyle::Acoustic, 35 | 36) => attack_frames(frames, sr, 0.018),
+        (KitStyle::Electronic, 35 | 36) | (KitStyle::Eight08, 37) => {
+            attack_frames(frames, sr, 0.003)
+        }
+        (KitStyle::Eight08, 35 | 36) => attack_frames(frames, sr, 0.004),
+        (_, 56) | (KitStyle::Eight08, 41..=48 | 50) => 0,
+        _ => frames,
+    };
+    let noise = rng.take_draws(draws);
     match style {
-        KitStyle::Classic => kit_drum_classic(f, sr, rng),
-        KitStyle::Acoustic => kit_drum_acoustic(f, sr, rng),
-        KitStyle::Electronic => kit_drum_electronic(f, sr, rng),
-        KitStyle::Eight08 => kit_drum_808(f, sr, rng),
+        KitStyle::Classic => kit_drum_classic(midi, sr, noise, draws),
+        KitStyle::Acoustic => kit_drum_acoustic(midi, sr, noise, draws),
+        KitStyle::Electronic => kit_drum_electronic(midi, sr, noise, draws),
+        KitStyle::Eight08 => kit_drum_808(midi, sr, noise, draws),
     }
 }
 
-fn kit_drum_classic(f: &[f32], sr: u32, rng: &mut Rng) -> Signal {
+fn kit_drum_classic(midi: i32, sr: u32, mut rng: Rng, draws: usize) -> Box<dyn Instrument> {
     let srf = sr as f32;
-    let n = f.len();
-    // Recover the MIDI number from the onset frequency (pitch is wire-encoded
-    // as Hz; "midi:36" round-trips exactly).
-    let midi = crate::dsp::hz_to_midi(f[0].max(8.0)).round() as i32;
-    let mut out = Vec::with_capacity(n);
 
     // One-pole highpass state for cymbal/snare noise.
     let (mut lp, hp_a) = (0.0f32, 1.0 - dsp::exp(-TAU * 5_500.0 / srf));
-    let hp = |x: f32, lp: &mut f32| {
+    let hp = move |x: f32, lp: &mut f32| {
         *lp += hp_a * (x - *lp);
         x - *lp
     };
     let mut phase = 0.0f32;
 
-    for i in 0..n {
+    instrument(move |i, _| {
         let t = i as f32 / srf;
-        let s = match midi {
+        match midi {
             // Kick: a fast downward pitch thump plus a 2 ms beater click.
             35 | 36 => {
                 let fk = 45.0 + 105.0 * dsp::exp(-t / 0.04);
                 phase += fk / srf;
                 phase -= phase.floor();
-                let click = if t < 0.002 { rng.bi() * 0.4 } else { 0.0 };
+                let click = if i < draws { rng.bi() * 0.4 } else { 0.0 };
                 dsp::sin(TAU * phase) * dsp::exp(-t / 0.13) + click
             }
             // Snare / rimshot / clap: tone crack + noise body.
@@ -85,10 +101,8 @@ fn kit_drum_classic(f: &[f32], sr: u32, rng: &mut Rng) -> Signal {
             }
             // Anything unmapped: a generic percussive hit.
             _ => rng.bi() * dsp::exp(-t / 0.08),
-        };
-        out.push(s);
-    }
-    out
+        }
+    })
 }
 
 // The alternate kit styles keep the classic GM note map and the per-sample /
@@ -96,10 +110,8 @@ fn kit_drum_classic(f: &[f32], sr: u32, rng: &mut Rng) -> Signal {
 
 /// Deeper, roomier acoustic kit: pitch-dropping kick with a beater knock, a
 /// tuned-head snare with crack and buzz, ringing toms, shimmering cymbals.
-fn kit_drum_acoustic(f: &[f32], sr: u32, rng: &mut Rng) -> Signal {
+fn kit_drum_acoustic(midi: i32, sr: u32, mut rng: Rng, draws: usize) -> Box<dyn Instrument> {
     let srf = sr as f32;
-    let n = f.len();
-    let midi = crate::dsp::hz_to_midi(f[0].max(8.0)).round() as i32;
     let a = |fc: f32| 1.0 - dsp::exp(-TAU * fc / srf);
     let (a3000, a3500, a4000, a2500, a400, a900) = (
         a(3000.0),
@@ -119,16 +131,15 @@ fn kit_drum_acoustic(f: &[f32], sr: u32, rng: &mut Rng) -> Signal {
     );
     let (mut lpa, mut lpb, mut hpa) = (0.0f32, 0.0f32, 0.0f32);
     let (mut phase, mut phase2) = (0.0f32, 0.0f32);
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
+    instrument(move |i, _| {
         let t = i as f32 / srf;
-        let s = match midi {
+        match midi {
             35 | 36 => {
                 let fk = 48.0 + 140.0 * dsp::exp(-t / 0.028);
                 phase += fk / srf;
                 phase -= phase.floor();
                 let body = dsp::sin(TAU * phase) * dsp::exp(-t / 0.16);
-                let click = if t < 0.018 {
+                let click = if i < draws {
                     let w = rng.bi();
                     lpa += a3000 * (w - lpa);
                     let tick = dsp::sin(TAU * 2600.0 * t) * dsp::exp(-t / 0.004);
@@ -238,31 +249,26 @@ fn kit_drum_acoustic(f: &[f32], sr: u32, rng: &mut Rng) -> Signal {
                 lpa += a4000 * (w - lpa);
                 (0.5 * w + 0.5 * lpa) * dsp::exp(-t / 0.08)
             }
-        };
-        out.push(s);
-    }
-    out
+        }
+    })
 }
 
 /// Clean synthesized electronic kit: driven synth kick, gated snare, zappy toms,
 /// glassy super-bright hats and cymbals.
-fn kit_drum_electronic(f: &[f32], sr: u32, rng: &mut Rng) -> Signal {
+fn kit_drum_electronic(midi: i32, sr: u32, mut rng: Rng, draws: usize) -> Box<dyn Instrument> {
     let srf = sr as f32;
-    let n = f.len();
-    let midi = crate::dsp::hz_to_midi(f[0].max(8.0)).round() as i32;
     let a5500 = 1.0 - dsp::exp(-TAU * 5500.0 / srf);
     let a9000 = 1.0 - dsp::exp(-TAU * 9000.0 / srf);
     let (mut lp, mut lp2, mut phase) = (0.0f32, 0.0f32, 0.0f32);
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
+    instrument(move |i, _| {
         let t = i as f32 / srf;
-        let s = match midi {
+        match midi {
             35 | 36 => {
                 let fk = 55.0 + 145.0 * dsp::exp(-t / 0.025);
                 phase += fk / srf;
                 phase -= phase.floor();
                 let body = dsp::tanh(1.3 * dsp::sin(TAU * phase)) * 0.85 * dsp::exp(-t / 0.11);
-                let click = if t < 0.003 { rng.bi() * 0.3 } else { 0.0 };
+                let click = if i < draws { rng.bi() * 0.3 } else { 0.0 };
                 body + click
             }
             38 | 40 => {
@@ -336,10 +342,8 @@ fn kit_drum_electronic(f: &[f32], sr: u32, rng: &mut Rng) -> Signal {
                 lp2 += a9000 * (w - lp2);
                 (w - lp2) * 1.6 * dsp::exp(-t / 0.06)
             }
-        };
-        out.push(s);
-    }
-    out
+        }
+    })
 }
 
 /// The Roland TR-808 hi-hat/cymbal oscillator bank: six hard-square partials.
@@ -354,24 +358,21 @@ fn metal_808(t: f32) -> f32 {
 
 /// 808-style kit: a long booming sub-sine kick, papery clap, snappy snare, tick
 /// clave, ringy square cowbell, buzzy metallic hats/cymbals.
-fn kit_drum_808(f: &[f32], sr: u32, rng: &mut Rng) -> Signal {
+fn kit_drum_808(midi: i32, sr: u32, mut rng: Rng, draws: usize) -> Box<dyn Instrument> {
     let srf = sr as f32;
-    let n = f.len();
-    let midi = crate::dsp::hz_to_midi(f[0].max(8.0)).round() as i32;
     let a6000 = 1.0 - dsp::exp(-TAU * 6000.0 / srf);
     let clo_a = 1.0 - dsp::exp(-TAU * 2200.0 / srf);
     let chi_a = 1.0 - dsp::exp(-TAU * 700.0 / srf);
     let (mut hlp, mut clp, mut chp, mut phase) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
+    instrument(move |i, _| {
         let t = i as f32 / srf;
-        let s = match midi {
+        match midi {
             35 | 36 => {
                 let fk = 52.0 + 68.0 * dsp::exp(-t / 0.025);
                 phase += fk / srf;
                 phase -= phase.floor();
                 let body = dsp::sin(TAU * phase) * dsp::exp(-t / 0.60);
-                let click = if t < 0.004 {
+                let click = if i < draws {
                     (rng.bi() * 0.5 + dsp::sin(TAU * 1600.0 * t) * 0.5) * dsp::exp(-t / 0.0015)
                 } else {
                     0.0
@@ -388,7 +389,7 @@ fn kit_drum_808(f: &[f32], sr: u32, rng: &mut Rng) -> Signal {
             }
             37 => {
                 let tick = dsp::sin(TAU * 1700.0 * t) * 0.7 * dsp::exp(-t / 0.006);
-                let snap = if t < 0.003 {
+                let snap = if i < draws {
                     rng.bi() * 0.3 * dsp::exp(-t / 0.001)
                 } else {
                     0.0
@@ -441,8 +442,6 @@ fn kit_drum_808(f: &[f32], sr: u32, rng: &mut Rng) -> Signal {
                     + dsp::sin(TAU * 5200.0 * t) * 0.20 * dsp::exp(-t / 0.30)
             }
             _ => rng.bi() * dsp::exp(-t / 0.08),
-        };
-        out.push(s);
-    }
-    out
+        }
+    })
 }

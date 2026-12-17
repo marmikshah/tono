@@ -18,12 +18,14 @@ their random draws. Save the source JSON and seed with exported audio.
 ## Memory use
 
 The graph evaluator processes up to 256 frames at a time. A longer sound
-uses the same graph scratch space. Built-in sequences store pre-rendered
-audio only where notes overlap the timeline. Overlapping notes share
-storage, and a rest between notes costs no sample memory. The original
-note order determines random draws and summation.
+uses the same graph scratch space. Built-in sequences keep a voice per
+audible note. Memory depends on the score and instrument state, including
+the delay line for a plucked string. Extending a chord or a rest adds no
+sample storage. Only notes overlapping the current block run. Random draws
+and floating-point additions follow score order, even for unsorted chords.
 
-Dense scores can still need a full track of samples. SoundFont playback
+`StreamSource` runs a separate peak scan over the duration before playback.
+Its setup time still grows with the length of the piece. SoundFont playback
 keeps a continuous buffer so the instrument can ring through rests.
 Offline output, exported stems and whole-buffer effects also need space
 for their samples.
