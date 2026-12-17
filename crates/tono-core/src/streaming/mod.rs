@@ -1,7 +1,6 @@
 //! The DSP evaluator: stateful, block-by-block rendering of a graph. The
-//! offline bounce and realtime streaming run the same `Src`/`Proc` kernels —
-//! the bounce is one block as long as the document, a stream is fixed-size
-//! chunks — and every per-sample value is a function of the absolute sample
+//! offline bounce and realtime streaming run the same `Src`/`Proc` kernels
+//! in bounded blocks. Every value is a function of the absolute sample
 //! index plus state that advances in order, so the bytes never depend on how
 //! the timeline was cut. Each stochastic leaf owns its RNG. Tracks carry named
 //! RNG streams, automation, offsets, sidechains and stereo bus/master chains.
@@ -26,21 +25,18 @@ use crate::dsl::{Node, Playback, SeqWave, SoundDoc, Stereo};
 use crate::dsp::node_path;
 use proc::{Proc, try_proc};
 use source::{Src, try_src};
-pub(crate) use tracks::mix_offline;
+pub(crate) use tracks::{mix_offline, mix_stems};
 
-/// Samples per internal block when streaming. Every scratch buffer is this
-/// long, so `fill` never allocates whatever block size the host hands it.
+/// Upper bound for process calls, including bounces. Mixer scratch scales
+/// with the number of channels and graph nodes, independent of duration.
 pub(crate) const CHUNK: usize = 256;
+const UNITY_PITCH: [f32; CHUNK] = [1.0; CHUNK];
 
-/// What a graph is built for: the sample rate, the document length (the
-/// closed-form envelopes key on it), the largest block `process` will see
-/// (the scratch size), and whether bounce-only nodes may be built (the
-/// bounce evaluates the whole document as one block).
+/// Envelopes and sequence timing always see the full document length.
 #[derive(Clone, Copy)]
 pub(crate) struct Ctx {
     pub(crate) sr: u32,
     pub(crate) n: usize,
-    pub(crate) cap: usize,
     pub(crate) offline: bool,
 }
 
@@ -51,12 +47,11 @@ pub(crate) struct Ctx {
 const MAX_BUILD_RATE: u32 = *crate::dsl::bounds::SAMPLE_RATE_HZ.end();
 
 impl Ctx {
-    /// The bounce: one block of `n` samples, every node allowed.
+    /// Allow bounce-only nodes, including the SoundFont sampler.
     pub(crate) fn offline(sr: u32, n: usize) -> Self {
         Ctx {
             sr: sr.min(MAX_BUILD_RATE),
             n,
-            cap: n.max(1),
             offline: true,
         }
     }
@@ -66,7 +61,6 @@ impl Ctx {
         Ctx {
             sr: sr.min(MAX_BUILD_RATE),
             n,
-            cap: CHUNK,
             offline: false,
         }
     }
@@ -76,7 +70,7 @@ impl Ctx {
     }
 }
 
-/// Evaluate `node` for `n` samples at `sr` in one block — the raw graph,
+/// Evaluate `node` for `n` samples at `sr` — the raw graph,
 /// with no output stage. `path` is the structural seed of the root (the
 /// document seed, or a track's stream seed).
 pub(crate) fn render_graph_offline(node: &Node, sr: u32, n: usize, path: u64) -> Vec<f32> {
@@ -85,8 +79,9 @@ pub(crate) fn render_graph_offline(node: &Node, sr: u32, n: usize, path: u64) ->
     // The bounce context builds every node; `None` would mean a variant the
     // walk does not know, which the exhaustive match in try_src rules out.
     if let Some(mut src) = try_src(node, &ctx, path) {
-        let pitch = vec![1.0f32; n];
-        src.process(&mut out, 0, &pitch);
+        for (i, block) in out.chunks_mut(CHUNK).enumerate() {
+            src.process(block, i * CHUNK, &UNITY_PITCH[..block.len()]);
+        }
     }
     out
 }
@@ -275,9 +270,7 @@ impl StreamGraph {
         let ctx = Ctx::stream(doc.sample_rate, doc.frame_count());
 
         let root = if matches!(doc.root, Node::Tracks { .. }) {
-            Root::Tracks(Box::new(tracks::StreamTracks::build(
-                doc, &ctx, false, false,
-            )?))
+            Root::Tracks(Box::new(tracks::StreamTracks::build(doc, &ctx, false)?))
         } else {
             Root::Mono(try_src(&doc.root, &ctx, doc.seed)?)
         };

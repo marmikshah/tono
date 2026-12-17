@@ -1,7 +1,7 @@
 //! The `tracks` mixer, block by block. Per block, in stages that keep every
 //! per-sample value a function of the absolute bus position plus state that
-//! advances in order, so the bounce (one block) and a stream (any block
-//! size) produce the same bytes:
+//! advances in order, so the bounce and a stream at any host
+//! block size produce the same bytes:
 //!
 //! 1. Each track's graph is evaluated for its local samples `p - at` (a
 //!    track contributes nothing before its `at`, and its graph is not
@@ -21,13 +21,12 @@
 //! bounce applies it in the output stage and the runtime's `StreamSource`
 //! probe measures and bakes it.
 
-use super::Ctx;
-use super::EffectChain;
 use super::source::{Src, try_src};
+use super::{CHUNK, Ctx, EffectChain, UNITY_PITCH};
 use crate::dsl::{AutoTarget, Node, SoundDoc};
 use crate::dsp::layer_stream_key;
 use crate::render::{
-    LaneCursor, LayerStats, Stem, pan_gains, track_native_stereo, track_stream_seed,
+    LaneCursor, LayerStats, Stem, TracksRender, pan_gains, track_native_stereo, track_stream_seed,
 };
 
 /// What a mixer channel plays.
@@ -155,9 +154,9 @@ pub(crate) struct StreamTracks {
 impl StreamTracks {
     /// Build the mixer for a `tracks` document, or `None` if the context
     /// refuses a part ([`StreamGraph::blockers`](super::StreamGraph::blockers)
-    /// reports the same failures with their track/bus context). `capture`
-    /// records layer stats (and stems when `stems`) for the bounce.
-    pub(crate) fn build(doc: &SoundDoc, ctx: &Ctx, capture: bool, stems: bool) -> Option<Self> {
+    /// reports the same failures with their track/bus context). The bounce
+    /// records layer stats or captures the pre-master stems.
+    pub(crate) fn build(doc: &SoundDoc, ctx: &Ctx, stems: bool) -> Option<Self> {
         let Node::Tracks {
             tracks,
             master,
@@ -242,11 +241,12 @@ impl StreamTracks {
                 })
             })
             .collect::<Option<_>>()?;
-        let master = StereoChain::build(master, ctx)?;
+        // Stems end at the bus returns, before the master inserts.
+        let master = StereoChain::build(if stems { &[] } else { master }, ctx)?;
         let n_tracks = out_tracks.len();
         let n_buses = buses.len();
-        let block = || vec![0.0f32; ctx.cap];
-        let capture = capture.then(|| Capture {
+        let block = || vec![0.0f32; CHUNK];
+        let capture = ctx.offline.then(|| Capture {
             layers,
             stems: stems.then(|| StemBufs {
                 tracks: (0..n_tracks)
@@ -500,29 +500,34 @@ impl StreamTracks {
     }
 }
 
-/// A bounced `tracks` document before its output stage: the stereo bus, the
-/// per-layer stats, and the stems when requested.
-pub(crate) struct OfflineMix {
-    pub(crate) left: Vec<f32>,
-    pub(crate) right: Vec<f32>,
-    pub(crate) layers: Vec<LayerStats>,
-    pub(crate) stems: Option<Vec<Stem>>,
-}
-
-/// Mix a `tracks` document in one block as long as itself. `None` for a
-/// document whose root is not a mixer.
-pub(crate) fn mix_offline(doc: &SoundDoc, want_stems: bool) -> Option<OfflineMix> {
+/// Bounce the stereo bus and layer stats before the output stage.
+pub(crate) fn mix_offline(doc: &SoundDoc) -> Option<TracksRender> {
     let ctx = Ctx::offline(doc.sample_rate, doc.frame_count());
-    let mut mix = StreamTracks::build(doc, &ctx, true, want_stems)?;
-    let n = ctx.n;
-    let (mut left, mut right) = (vec![0.0f32; n], vec![0.0f32; n]);
-    let pitch = vec![1.0f32; n];
-    mix.process(&mut left, &mut right, 0, &pitch);
-    let (layers, stems) = mix.finish(n);
-    Some(OfflineMix {
+    let mut mix = StreamTracks::build(doc, &ctx, false)?;
+    let (mut left, mut right) = (vec![0.0; ctx.n], vec![0.0; ctx.n]);
+    for (i, (l, r)) in left
+        .chunks_mut(CHUNK)
+        .zip(right.chunks_mut(CHUNK))
+        .enumerate()
+    {
+        mix.process(l, r, i * CHUNK, &UNITY_PITCH[..l.len()]);
+    }
+    let (layers, _) = mix.finish(ctx.n);
+    Some(TracksRender {
         left,
         right,
         layers,
-        stems,
     })
+}
+
+/// Only the stems need full-length storage. Discard the master sum as we go.
+pub(crate) fn mix_stems(doc: &SoundDoc) -> Option<Vec<Stem>> {
+    let ctx = Ctx::offline(doc.sample_rate, doc.frame_count());
+    let mut mix = StreamTracks::build(doc, &ctx, true)?;
+    let (mut l, mut r) = ([0.0; CHUNK], [0.0; CHUNK]);
+    for pos in (0..ctx.n).step_by(CHUNK) {
+        let n = CHUNK.min(ctx.n - pos);
+        mix.process(&mut l[..n], &mut r[..n], pos, &UNITY_PITCH[..n]);
+    }
+    mix.finish(ctx.n).1
 }

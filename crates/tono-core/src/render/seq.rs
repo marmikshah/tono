@@ -1,13 +1,17 @@
 //! Seq synthesis: the step-sequencer voice — per-note synthesis for every
 //! `SeqWave`, groove (swing / humanize), and the SoundFont sampler path.
 
+mod buffer;
+pub(crate) use buffer::SeqBuffer;
+
 use super::kit::{cowbell_sample, kit_drum};
-use super::{Signal, adsr, eval_value, osc, poly_blep};
+use super::{Signal, osc, poly_blep};
 use crate::dsl::{
     Adsr, BassKnobs, FmKnobs, KitStyle, Node, PianoKnobs, PluckKnobs, SeqNote, SeqWave, Shape,
     TempoPoint, Value,
 };
 use crate::dsp::{self, Rng};
+use crate::streaming::value::Val;
 use std::f32::consts::TAU;
 
 /// The per-seq instrument settings shared by every note.
@@ -204,121 +208,107 @@ fn groove_note_mapped(
     (start, end, gain.clamp(0.0, 1.0))
 }
 
-/// Render a note sequence: each note is an instrument voice with its own
-/// pitch, length, and the shared per-note ADSR, summed into the output
-/// (polyphonic).
-fn render_seq(
-    bpm: f32,
-    steps_per_beat: u32,
-    voice: &SeqVoice,
-    notes: &[SeqNote],
-    n: usize,
-    sr: u32,
-    rng: &mut Rng,
-) -> Signal {
+/// The envelope and pitch curves use the nominal note length even if the
+/// document ends before the note does. Only `frames` needs output storage.
+struct TimedNote<'a> {
+    note: &'a SeqNote,
+    frames: std::ops::Range<usize>,
+    len: usize,
+    gain: f32,
+}
+
+/// Pre-render one sequence for both graph evaluators. Resolve note timing once
+/// and give the buffer only the ranges that intersect the document.
+pub(crate) fn render_sequence(node: &Node, n: usize, sr: u32, rng: &mut Rng) -> SeqBuffer {
+    let Some((voice, bpm, steps_per_beat, notes)) = SeqVoice::from_node(node) else {
+        return SeqBuffer::default();
+    };
     let srf = sr as f32;
     let step_dur = srf * 60.0 / bpm / steps_per_beat.max(1) as f32; // samples per step
     // The sampler plays all notes through one shared synthesizer (voices
     // interact via polyphony), so it renders the sequence as a whole.
     #[cfg(feature = "sampler")]
     if voice.wave == SeqWave::Sampler {
-        return sampler_seq(voice, notes, step_dur, n, sr);
+        return SeqBuffer::continuous(sampler_seq(&voice, notes, step_dur, n, sr));
     }
     #[cfg(not(feature = "sampler"))]
     if voice.wave == SeqWave::Sampler {
-        return vec![0.0f32; n];
+        return SeqBuffer::default();
     }
-    if !voice.tempo_map.is_empty() {
-        return render_seq_mapped(steps_per_beat, voice, notes, n, sr, rng);
-    }
-    let mut out = vec![0.0f32; n];
-    for note in notes {
-        let (start, gain) = groove_note(note, voice, step_dur);
-        if start >= n {
-            continue;
-        }
-        // Bound the note length by the render window BEFORE allocating: a huge
-        // note.len (or tiny bpm) must not size buffers beyond what's audible.
-        // (f32→usize saturates, so even an inf product stays capped by n.)
-        let len = ((note.len as f32 * step_dur).min(n as f32) as usize).max(1);
-        let avail = (n - start).min(len);
-        let envb = adsr(voice.env, len, sr);
-        let f = eval_value(&note.pitch, len, sr);
-        let d = eval_value(voice.duty, len, sr);
-        let sig = seq_note_signal(voice, note, &f[..avail], &d[..avail], sr, rng);
-        for (i, s) in sig.into_iter().enumerate() {
-            out[start + i] += s * envb[i] * gain;
-        }
-    }
-    out
-}
-
-/// Render a note sequence whose tempo map retimes the grid: per-note
-/// placement through [`groove_note_mapped`], otherwise the exact same
-/// synthesis as [`render_seq`].
-fn render_seq_mapped(
-    steps_per_beat: u32,
-    voice: &SeqVoice,
-    notes: &[SeqNote],
-    n: usize,
-    sr: u32,
-    rng: &mut Rng,
-) -> Signal {
     let map = TempoMap {
         points: voice.tempo_map,
     };
-    let mut out = vec![0.0f32; n];
+    let mut plan = Vec::new();
     for note in notes {
-        let (start, end, gain) = groove_note_mapped(note, voice, &map, steps_per_beat, sr);
+        // Engine 5 uses distinct rounding rules for the two timing paths.
+        let (start, len, gain) = if map.points.is_empty() {
+            let (start, gain) = groove_note(note, &voice, step_dur);
+            let len = ((note.len as f32 * step_dur).min(n as f32) as usize).max(1);
+            (start, len, gain)
+        } else {
+            let (start, end, gain) = groove_note_mapped(note, &voice, &map, steps_per_beat, sr);
+            (start, end.saturating_sub(start).max(1).min(n), gain)
+        };
         if start >= n {
             continue;
         }
-        let len = end.saturating_sub(start).max(1).min(n);
-        let avail = len.min(n - start);
-        let envb = adsr(voice.env, len, sr);
-        let f = eval_value(&note.pitch, len, sr);
-        let d = eval_value(voice.duty, len, sr);
-        let sig = seq_note_signal(voice, note, &f[..avail], &d[..avail], sr, rng);
-        for (i, s) in sig.into_iter().enumerate() {
-            out[start + i] += s * envb[i] * gain;
+        let frames = start..start + len.min(n - start);
+        plan.push(TimedNote {
+            note,
+            frames,
+            len,
+            gain,
+        });
+    }
+
+    // A shared random stream and floating-point summation both depend on
+    // the original note order, even when the score is not chronological.
+    let mut out = SeqBuffer::for_notes(plan.iter().map(|note| note.frames.clone()).collect());
+    let mut pitch = Vec::new();
+    let Adsr { a, d, s, r, punch } = *voice.env;
+    for TimedNote {
+        note,
+        frames,
+        len,
+        gain,
+    } in plan
+    {
+        let samples = out.note_mut(frames);
+        let mut freq = Val::build(&note.pitch, sr, len);
+        pitch.clear();
+        pitch.extend((0..samples.len()).map(|i| freq.eval(i)));
+        let sig = seq_note_signal(&voice, note, &pitch, len, sr, rng);
+        let rel_start = (len as f32 / srf - r).max(0.0);
+        for (i, sample) in sig.into_iter().enumerate() {
+            let amp = dsp::adsr_env(i as f32 / srf, a, d, s, r, punch, rel_start);
+            samples[i] += sample * amp * gain;
         }
     }
     out
 }
 
-/// Render a `Node::Seq` to a mono buffer with the given RNG — the exact seq
-/// synthesis, shared by the offline renderer and the streaming renderer (which
-/// pre-renders the seq with a structurally-seeded RNG) so a streamed seq is
-/// byte-identical. Silence for a non-Seq node.
-pub(crate) fn seq_to_signal(node: &Node, n: usize, sr: u32, rng: &mut Rng) -> Signal {
-    if let Some((voice, bpm, steps_per_beat, notes)) = SeqVoice::from_node(node) {
-        render_seq(bpm, steps_per_beat, &voice, notes, n, sr, rng)
-    } else {
-        vec![0.0; n]
-    }
-}
-
-/// Render one note of a seq instrument: `f`/`d` are the per-sample pitch and
-/// duty buffers (already truncated to the audible window). Each instrument
+/// Render one note at the audible pitches `f`. Only a square wave needs
+/// the duty modulator, evaluated against the full note length. Each instrument
 /// owns its per-note state; instruments that consume the PRNG (noise, pluck,
 /// piano's thump, the kit) draw in sample order, keeping renders byte-exact.
 fn seq_note_signal(
     voice: &SeqVoice,
     note: &SeqNote,
     f: &[f32],
-    d: &[f32],
+    len: usize,
     sr: u32,
     rng: &mut Rng,
 ) -> Signal {
     let srf = sr as f32;
     let n = f.len();
-    let mut out = Vec::with_capacity(n);
     match voice.wave {
         SeqWave::Square => {
+            let mut out = Vec::with_capacity(n);
             let mut phase = 0.0f32;
-            for i in 0..n {
-                let dt = f[i].max(0.0) / srf;
-                let duty = d[i].clamp(0.01, 0.99);
+            let mut duty_mod = Val::build(voice.duty, sr, len);
+            for (i, &fi) in f.iter().enumerate() {
+                let dt = fi.max(0.0) / srf;
+                let duty = duty_mod.eval(i).clamp(0.01, 0.99);
                 let mut v = if phase < duty { 1.0 } else { -1.0 };
                 v += poly_blep(phase, dt);
                 v -= poly_blep((phase - duty + 1.0).fract(), dt);
@@ -326,8 +316,10 @@ fn seq_note_signal(
                 phase += dt;
                 phase -= phase.floor();
             }
+            out
         }
         SeqWave::Triangle => {
+            let mut out = Vec::with_capacity(n);
             let (mut phase, mut tri) = (0.0f32, 0.0f32);
             for &fi in f {
                 let dt = fi.max(0.0) / srf;
@@ -339,8 +331,10 @@ fn seq_note_signal(
                 phase += dt;
                 phase -= phase.floor();
             }
+            out
         }
         SeqWave::Sawtooth => {
+            let mut out = Vec::with_capacity(n);
             let mut phase = 0.0f32;
             for &fi in f {
                 let dt = fi.max(0.0) / srf;
@@ -348,17 +342,21 @@ fn seq_note_signal(
                 phase += dt;
                 phase -= phase.floor();
             }
+            out
         }
         SeqWave::Sine => {
+            let mut out = Vec::with_capacity(n);
             let mut phase = 0.0f32;
             for &fi in f {
                 out.push(osc(Shape::Sine, phase));
                 phase += fi.max(0.0) / srf;
                 phase -= phase.floor();
             }
+            out
         }
-        SeqWave::Noise => out.extend((0..n).map(|_| rng.bi())),
+        SeqWave::Noise => (0..n).map(|_| rng.bi()).collect(),
         SeqWave::Fm => {
+            let mut out = Vec::with_capacity(n);
             let (mut cph, mut mph) = (0.0f32, 0.0f32);
             for (i, &fi) in f.iter().enumerate() {
                 let dt = fi.max(0.0) / srf;
@@ -375,28 +373,30 @@ fn seq_note_signal(
                 mph += dt * voice.fm.fm_ratio;
                 mph -= mph.floor();
             }
+            out
         }
-        SeqWave::Pluck => out = pluck_note(voice, f, sr, rng),
-        SeqWave::Piano => out = piano_note(voice, note, f, sr, rng),
-        SeqWave::Epiano => out = epiano_note(note, f, sr),
-        SeqWave::Organ => out = organ_note(f, sr),
-        SeqWave::Strings => out = strings_note(f, sr),
-        SeqWave::Brass => out = brass_note(note, f, sr),
-        SeqWave::Flute => out = flute_note(note, f, sr, rng),
-        SeqWave::Mallet => out = mallet_note(note, f, sr),
-        SeqWave::Bell => out = bell_note(f, sr),
-        SeqWave::Bass => out = bass_note(voice, note, f, sr),
-        SeqWave::Kit => out = kit_drum(f, sr, rng, voice.kit),
+        SeqWave::Pluck => pluck_note(voice, f, sr, rng),
+        SeqWave::Piano => piano_note(voice, note, f, sr, rng),
+        SeqWave::Epiano => epiano_note(note, f, sr),
+        SeqWave::Organ => organ_note(f, sr),
+        SeqWave::Strings => strings_note(f, sr),
+        SeqWave::Brass => brass_note(note, f, sr),
+        SeqWave::Flute => flute_note(note, f, sr, rng),
+        SeqWave::Mallet => mallet_note(note, f, sr),
+        SeqWave::Bell => bell_note(f, sr),
+        SeqWave::Bass => bass_note(voice, note, f, sr),
+        SeqWave::Kit => kit_drum(f, sr, rng, voice.kit),
         // Handled wholesale in sampler_seq (shared synthesizer, polyphony).
         SeqWave::Sampler => unreachable!("sampler renders via sampler_seq"),
         SeqWave::Cowbell => {
+            let mut out = Vec::with_capacity(n);
             for (i, &fi) in f.iter().enumerate() {
                 let t = i as f32 / srf;
                 out.push(cowbell_sample(fi.max(20.0), t));
             }
+            out
         }
     }
-    out
 }
 
 /// Karplus-Strong pluck: a noise burst in a delay line tuned to the note's
@@ -836,7 +836,7 @@ pub(super) fn sampler_seq_stereo(
             continue;
         }
         let len = ((note.len as f32 * step_dur).min(n as f32) as usize).max(1);
-        let hz = eval_value(&note.pitch, 1, sr)[0].max(8.0);
+        let hz = Val::build(&note.pitch, sr, 1).eval(0).max(8.0);
         let key = crate::dsp::hz_to_midi(hz).round() as i32;
         let vel = ((gain * 127.0) as i32).clamp(1, 127);
         events.push((start, true, key.clamp(0, 127), vel));

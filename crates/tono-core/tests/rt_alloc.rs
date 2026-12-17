@@ -38,6 +38,7 @@ use tono_core::song::{CompileOptions, Song, note};
 
 thread_local! {
     static ENABLED: Cell<bool> = const { Cell::new(false) };
+    static BYTES: Cell<usize> = const { Cell::new(0) };
     static COUNT: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -46,6 +47,7 @@ struct Counting;
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if ENABLED.get() {
+            BYTES.set(BYTES.get() + layout.size());
             COUNT.set(COUNT.get() + 1);
         }
         unsafe { System.alloc(layout) }
@@ -56,6 +58,7 @@ unsafe impl GlobalAlloc for Counting {
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         // Vec growth goes through realloc — count it too.
         if ENABLED.get() {
+            BYTES.set(BYTES.get() + new_size);
             COUNT.set(COUNT.get() + 1);
         }
         unsafe { System.realloc(ptr, layout, new_size) }
@@ -66,6 +69,7 @@ unsafe impl GlobalAlloc for Counting {
 static ALLOC: Counting = Counting;
 
 fn start_counting() {
+    BYTES.set(0);
     COUNT.set(0);
     ENABLED.set(true);
 }
@@ -433,4 +437,96 @@ fn performance_fill_across_a_swap_is_allocation_free() {
         "executing a swap inside Performance::fill must not render or allocate \
          (the source built at schedule time)"
     );
+}
+
+/// Count total requested bytes, including temporary allocations. Only the
+/// output planes should scale with length for these graphs (no seq or stems).
+#[test]
+fn bounce_scratch_is_independent_of_duration() {
+    let mixer: SoundDoc = serde_json::from_str(
+        r#"{
+        "name":"desk", "duration":1, "root":{"type":"tracks", "tracks":[
+            {"id":"lead","bus":"fx","node":{"type":"mix","inputs":[
+                {"type":"sawtooth","freq":110},{"type":"sine","freq":220}]}},
+            {"id":"pad","node":{"type":"noise","color":"pink"}},
+            {"id":"bass","node":{"type":"square","freq":55}},
+            {"id":"hat","node":{"type":"noise","color":"white"}}
+        ], "buses":[{"id":"fx","effects":[]}]}
+    }"#,
+    )
+    .unwrap();
+    for (mut doc, planes) in [(mixer, 3), (blip(), 1)] {
+        doc.sample_rate = 48_000;
+        let mut costs = Vec::new();
+        for seconds in [0.25, 2.0] {
+            doc.duration = seconds;
+            doc.validate().unwrap();
+            start_counting();
+            let product = tono_core::render::render_product(&doc);
+            stop_counting();
+            let bytes = BYTES.get();
+            assert_eq!(product.mono.len(), doc.frame_count());
+            let output = planes * std::mem::size_of_val(product.mono.as_slice());
+            costs.push(bytes - output);
+            eprintln!(
+                "{} {seconds}s: {bytes} bytes total, {} scratch",
+                doc.name,
+                bytes - output
+            );
+        }
+        assert!(
+            costs[1] <= costs[0] + 4096,
+            "{} scratch grew: {costs:?}",
+            doc.name
+        );
+    }
+}
+
+/// Construct two identical phrases with different amounts of silence between
+/// them. Only count the graph itself. No full-length output is requested.
+#[test]
+fn a_long_rest_does_not_cost_a_sequence_buffer() {
+    let mut doc: SoundDoc = serde_json::from_str(
+        r#"{
+        "name":"rests", "duration":2, "sample_rate":48000,
+        "root":{"type":"seq", "wave":"noise", "bpm":120, "steps_per_beat":4,
+            "env":{"a":0.001,"d":0.01,"s":0.7,"r":0.02},
+            "notes":[{"step":14,"len":1,"pitch":220},
+                     {"step":0,"len":1,"pitch":220}]}
+    }"#,
+    )
+    .unwrap();
+    let mut render_phrase = |seconds: u32| {
+        doc.duration = seconds as f32;
+        if let tono_core::dsl::Node::Seq { notes, .. } = &mut doc.root {
+            notes[0].step = seconds * 8 - 2;
+        }
+        doc.validate().unwrap();
+        start_counting();
+        let mut graph = tono_core::streaming::StreamGraph::try_from_doc(&doc).unwrap();
+        stop_counting();
+        let bytes = BYTES.get();
+        eprintln!("{seconds}s sparse sequence allocated {bytes} bytes");
+        let mut phrase = [0.0; 12000];
+        let mut block = [0.0; 513];
+        start_counting();
+        graph.fill(&mut phrase[..6000]);
+        let mut rest = doc.frame_count() - 18000;
+        while rest > 0 {
+            let n = rest.min(block.len());
+            graph.fill(&mut block[..n]);
+            assert!(block[..n].iter().all(|s| *s == 0.0));
+            rest -= n;
+        }
+        graph.fill(&mut phrase[6000..]);
+        assert_eq!(stop_counting(), 0);
+        assert!(phrase.chunks(6000).all(|p| p.iter().any(|x| x.abs() > 0.1)));
+        (bytes, phrase.map(f32::to_bits))
+    };
+    let (short, first) = render_phrase(2);
+    let (long, second) = render_phrase(120);
+    for (i, (a, b)) in first.iter().zip(&second).enumerate() {
+        assert_eq!(a, b, "different phrase sample {i}");
+    }
+    assert!(long <= short + 4096, "rest added {} bytes", long - short);
 }
