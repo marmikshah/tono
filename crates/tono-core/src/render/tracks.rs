@@ -1,4 +1,4 @@
-//! The `tracks` bounce: the mixer evaluated in one block (see
+//! The `tracks` bounce: the mixer evaluated in blocks (see
 //! [`crate::streaming`]), then the whole-buffer output stage. Also the pan
 //! law, the per-track RNG streams and the automation-lane cursor the mixer
 //! uses.
@@ -157,7 +157,23 @@ impl LaneCursor {
 /// Each named track owns an independent deterministic RNG stream; editing or
 /// muting one track preserves its siblings. Loop and normalization apply jointly.
 pub fn render_tracks(doc: &SoundDoc) -> Option<TracksRender> {
-    bounce(doc, false).map(|(r, _)| r)
+    let mut mix = crate::streaming::mix_offline(doc)?;
+    let sr = doc.sample_rate;
+    let (left, right) = (&mut mix.left, &mut mix.right);
+    if let Playback::Loop {
+        start_secs,
+        end_secs,
+        crossfade_secs,
+    } = doc.playback
+    {
+        *left = make_loop_buffer(left, sr, start_secs, end_secs, crossfade_secs);
+        *right = make_loop_buffer(right, sr, start_secs, end_secs, crossfade_secs);
+    }
+    if let Some(nz) = &doc.normalize {
+        normalize_output(&mut [left, right], nz, sr);
+    }
+    peak_limit(&mut [left, right]);
+    Some(mix)
 }
 
 /// One rendered stem: a track's positioned stereo contribution (post
@@ -188,37 +204,7 @@ pub struct Stem {
 /// [`Stem`]). Muted tracks render as silent stems. `None` for a non-tracks
 /// document, exactly like [`render_tracks`].
 pub fn render_stems(doc: &SoundDoc) -> Option<Vec<Stem>> {
-    let (_, stems) = bounce(doc, true)?;
-    Some(stems.expect("stems requested"))
-}
-
-/// The mixer in one block, then the output stage: loop body, optional
-/// normalization, and the joint sample-peak safety limit.
-fn bounce(doc: &SoundDoc, want_stems: bool) -> Option<(TracksRender, Option<Vec<Stem>>)> {
-    let mix = crate::streaming::mix_offline(doc, want_stems)?;
-    let sr = doc.sample_rate;
-    let (mut left, mut right) = (mix.left, mix.right);
-    if let Playback::Loop {
-        start_secs,
-        end_secs,
-        crossfade_secs,
-    } = doc.playback
-    {
-        left = make_loop_buffer(&left, sr, start_secs, end_secs, crossfade_secs);
-        right = make_loop_buffer(&right, sr, start_secs, end_secs, crossfade_secs);
-    }
-    if let Some(nz) = &doc.normalize {
-        normalize_output(&mut [&mut left, &mut right], nz, sr);
-    }
-    peak_limit(&mut [&mut left, &mut right]);
-    Some((
-        TracksRender {
-            left,
-            right,
-            layers: mix.layers,
-        },
-        mix.stems,
-    ))
+    crate::streaming::mix_stems(doc)
 }
 
 /// A track whose node is directly a sampler seq renders in native stereo.

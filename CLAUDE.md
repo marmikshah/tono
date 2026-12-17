@@ -12,8 +12,8 @@ follows from that promise.
    stop and explain why. Do not re-pin to make CI green. An intentional sound
    change needs a new engine revision and a changelog entry (ADR 0001).
 2. **Offline and streaming must agree.** There is one evaluator
-   (`streaming/source.rs`, `proc.rs`, `tracks.rs`): the bounce runs it as one
-   block as long as the document, a stream runs it in chunks, and the bytes
+   (`streaming/source.rs`, `proc.rs`, `tracks.rs`). The bounce and stream
+   both use bounded blocks of up to 256 frames, and the bytes
    must match at every block size. Keep every per-sample value a function of
    the absolute sample index plus state that advances in order; never make a
    node depend on the block boundary. `crates/tono-core/src/streaming/tests.rs`

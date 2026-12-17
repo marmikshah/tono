@@ -1,4 +1,4 @@
-//! The bounce: a document rendered to samples by the one block evaluator in
+//! The bounce: a document rendered to samples by the block evaluator in
 //! [`crate::streaming`], followed by the whole-buffer output stage (loop
 //! body, normalization, peak limit, stereo treatment).
 //!
@@ -13,9 +13,9 @@ mod tests;
 
 pub(crate) use effects::{FilterKind, biquad_coeffs, drive_antideriv, drive_curve};
 pub(crate) use osc::{osc, poly_blep};
-pub(crate) use seq::seq_to_signal;
+pub(crate) use seq::{SeqBuffer, render_sequence};
 
-use crate::dsl::{Adsr, Playback, SoundDoc, Value};
+use crate::dsl::{Playback, SoundDoc};
 use crate::dsp::peak_limit;
 
 /// A block of mono audio samples.
@@ -84,7 +84,7 @@ pub fn render(doc: &SoundDoc) -> Signal {
     render_product(doc).mono
 }
 
-/// Raw graph evaluation — the root in one block with no output stage (loop
+/// Raw graph evaluation — the root with no output stage (loop
 /// / normalize / peak-limit / stereo). The reference the streaming tests
 /// compare chunked fills against.
 #[cfg(test)]
@@ -115,14 +115,6 @@ fn render_plain(doc: &SoundDoc) -> Signal {
     out
 }
 
-/// Evaluate a parameter over `n` samples with the shared per-sample
-/// evaluator — the seq synthesis pre-renders its per-note pitch and duty
-/// buffers this way.
-pub(super) fn eval_value(v: &Value, n: usize, sr: u32) -> Vec<f32> {
-    let mut val = crate::streaming::value::Val::build(v, sr, n);
-    (0..n).map(|t| val.eval(t)).collect()
-}
-
 /// Edit-stable seed for a [`Modulator::Rand`](crate::dsl::Modulator::Rand): a
 /// hash of only the modulator's own fields, so its walk never shifts when
 /// sibling nodes are added or removed (the random stream is not threaded
@@ -133,15 +125,4 @@ pub(crate) fn rand_seed(seed: u64, from: f32, to: f32, rate: f32) -> u64 {
         h = (h ^ bits as u64).wrapping_mul(crate::dsp::FNV_PRIME);
     }
     h
-}
-
-/// ADSR envelope with an sfxr-style punch boost on the initial transient,
-/// over `n` samples — the seq synthesis's per-note amplitude envelope.
-pub(super) fn adsr(env: &Adsr, n: usize, sr: u32) -> Signal {
-    let Adsr { a, d, s, r, punch } = *env;
-    let srf = sr as f32;
-    let rel_start = (n as f32 / srf - r).max(0.0);
-    (0..n)
-        .map(|i| crate::dsp::adsr_env(i as f32 / srf, a, d, s, r, punch, rel_start))
-        .collect()
 }

@@ -294,11 +294,13 @@
     </li>
     <li>
       <span class="rung-dot">5</span>
-      <div class="rung-title">One evaluator, two block sizes — <span class="unit">streaming/ and render/</span></div>
+      <div class="rung-title">One evaluator for streaming and export — <span class="unit">streaming/ and render/</span></div>
       <p>The node tree has one evaluator, <code>streaming/</code>, which carries oscillator,
-      filter, and mixer state between blocks. <code>render/</code> is the bounce: it runs that
-      evaluator as one block as long as the document and adds the output stage, so a stream at
-      any block size is byte-identical to the offline output by construction. The tracks mixer
+      filter, and mixer state between blocks of up to 256 frames. <code>render/</code> adds the
+      output stage. <code>StreamSource</code> measures the same joint peak in advance so playback
+      matches the bounce throughout the document at any callback size. Built-in sequences
+      store only the spans covered by notes. SoundFont sequences can ring through rests
+      and keep continuous buffers. The tracks mixer
       handles lanes, sidechain duck envelopes, buses, and insert chains. Whole-buffer or
       unsupported combinations — normalization, loop playback, wide stereo treatments and
       the SoundFont sampler — use a pre-rendered <code>Player</code> fallback. <code>StreamGraph::blockers</code> reports
