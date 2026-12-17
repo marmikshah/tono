@@ -39,7 +39,24 @@ for their samples.
 | Every processor, including modulated filter/EQ cutoffs and gain amounts | Nested mixers |
 | A tracks root with sidechains, buses and automation | Whole-buffer normalization, loop playback, Haas/Wide stereo treatment |
 
-The bounce and a stream run the same evaluator, so a supported streaming
-graph matches the offline render at every block size.
-For live compilation, `CompileTarget::Runtime` rejects streaming blockers
-instead of accepting a buffer-backed program.
+`StreamGraph` returns the raw signal. For playback that matches the
+finished bounce, use `runtime::StreamSource`. At construction it measures
+the peak over the document's duration, accounting for both stereo channels.
+It applies the same constant gain as the bounce and silences non-finite
+samples. The match holds for that duration at any callback size. A
+free-running oscillator can exceed the measured peak after the end.
+
+For live compilation, `CompileTarget::Runtime` rejects streaming blockers.
+
+## Live playback
+
+For identical notes and control changes at the same frames, a live
+`Instrument` produces the same samples across callback sizes. Vibrato,
+filter wobble and tremolo advance every 64 frames, including during rests.
+The control clock continues across calls to `fill`.
+
+A `Performance` executes all commands for a frame in submission order before
+rendering it. A call covering frames 0 through 255 leaves every command for
+frame 256 pending. Queue commands ahead of the render clock and
+[monitor the audio ring](/guides/live#monitor-the-audio-ring) to distinguish
+a late callback from a change in the rendered audio.

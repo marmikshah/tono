@@ -41,7 +41,27 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use crate::dsl::SoundDoc;
 use crate::player::Player;
-use crate::runtime::{AudioSource, Engine, StreamSource};
+use crate::runtime::{AudioSource, SCRATCH_FRAMES, whole_frames, write_interleaved};
+
+/// The common stereo path writes directly into the device buffer. Adapt
+/// other layouts in bounded spans with scratch allocated before playback.
+fn fill_device(
+    source: &mut impl AudioSource,
+    data: &mut [f32],
+    channels: usize,
+    scratch: &mut [f32],
+) {
+    if channels == 2 {
+        source.fill(whole_frames(data));
+        return;
+    }
+    for block in data.chunks_mut(SCRATCH_FRAMES * channels) {
+        let n = block.len() / channels;
+        let stereo = &mut scratch[..2 * n];
+        source.fill(stereo);
+        write_interleaved(block, channels, stereo);
+    }
+}
 
 /// The default output device's sample rate. Build your `Engine` / `Instrument`
 /// with this so it renders at the rate the speaker consumes.
@@ -77,7 +97,7 @@ impl<S: AudioSource + Send + 'static> Speaker<S> {
             .default_output_device()
             .ok_or_else(|| anyhow::anyhow!("no default output device"))?;
         let config = device.default_output_config()?;
-        let channels = config.channels() as usize;
+        let channels = usize::from(config.channels()).max(1);
         let sample_format = config.sample_format();
         let mut stream_config: cpal::StreamConfig = config.into();
         if let Some(sr) = sample_rate {
@@ -87,7 +107,11 @@ impl<S: AudioSource + Send + 'static> Speaker<S> {
 
         let source = Arc::new(Mutex::new(source));
         let cb = source.clone();
-        let mut scratch: Vec<f32> = Vec::new();
+        let mut scratch = if channels == 2 {
+            Vec::new()
+        } else {
+            vec![0.0; SCRATCH_FRAMES * 2]
+        };
         let on_err = move |e| eprintln!("tono speaker: output stream error: {e}");
 
         // Only f32 output is supported (the default on modern CoreAudio / WASAPI /
@@ -96,18 +120,12 @@ impl<S: AudioSource + Send + 'static> Speaker<S> {
             cpal::SampleFormat::F32 => device.build_output_stream(
                 &stream_config,
                 move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                    let chans = channels.max(1);
                     // Two audio-thread rules, both load-bearing on the C callback:
                     //   1. Never block — `try_lock`, not `lock`; if `control` holds
                     //      the source, output one silent block rather than stall.
                     //   2. Never unwind into cpal's C frame (UB) — contain any
                     //      panic in the render path and fall back to silence.
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let frames = data.len() / chans;
-                        if scratch.len() < frames * 2 {
-                            scratch.resize(frames * 2, 0.0);
-                        }
-                        let st = &mut scratch[..frames * 2];
                         let locked = match cb.try_lock() {
                             Ok(s) => Some(s),
                             // A prior panic poisoned it; the source is plain audio
@@ -116,9 +134,7 @@ impl<S: AudioSource + Send + 'static> Speaker<S> {
                             Err(std::sync::TryLockError::WouldBlock) => None,
                         };
                         if let Some(mut s) = locked {
-                            s.fill(st);
-                            drop(s);
-                            crate::runtime::write_interleaved(data, chans, st);
+                            fill_device(&mut *s, data, channels, &mut scratch);
                         } else {
                             data.fill(0.0);
                         }
@@ -174,26 +190,18 @@ pub fn play<S: AudioSource + Send + 'static>(source: S, secs: f32) -> anyhow::Re
     Ok(())
 }
 
-/// Play a [`SoundDoc`] for `secs` seconds — streamed if it's in the streamable
-/// subset, else buffered — one call to hear a sound you built in code. The doc
-/// loops, so a short sound repeats until the time is up; see [`play_doc_once`]
-/// to audition a single pass.
+/// Play the finished stereo bounce on repeat for `secs` seconds. A finite
+/// envelope or sequence starts over on each pass. Use [`play_doc_once`]
+/// to audition a single pass, or [`crate::runtime::StreamSource`] for a
+/// free-running graph.
 pub fn play_doc(doc: &SoundDoc, secs: f32) -> anyhow::Result<()> {
-    // Validate up front: a malformed doc should error loudly here, not play
-    // silence (the classic case is the `env`-fields-nested-under-"adsr"
-    // serde-flatten footgun, which renders as an all-zero envelope).
     doc.validate().map_err(|e| anyhow::anyhow!(e))?;
     let sr = device_sample_rate()?;
-    let mut doc = doc.clone();
-    doc.sample_rate = sr;
-    if let Some(src) = StreamSource::from_doc(&doc) {
-        play(src, secs)
-    } else {
-        let mut engine = Engine::new(sr);
-        let patch = engine.load(&doc);
-        engine.play_looping(patch);
-        play(engine, secs)
-    }
+    let source = crate::adaptive::LoopBuffer::from_doc_at(doc, sr);
+    let speaker = Speaker::open_at(source, Some(sr))?;
+    std::thread::sleep(Duration::from_secs_f32(secs.max(0.0)));
+    drop(speaker);
+    Ok(())
 }
 
 /// A buffered, non-looping [`Player`] as an [`AudioSource`], counting the
@@ -238,4 +246,31 @@ pub fn play_doc_once(doc: &SoundDoc, secs: f32) -> anyhow::Result<()> {
     }
     drop(speaker);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adaptive::LoopBuffer;
+
+    #[test]
+    fn device_layouts_keep_frame_alignment_across_scratch_boundaries() {
+        for channels in [1, 2, 6] {
+            let mut source = LoopBuffer::from_stereo(vec![0.5, 1.0, -1.0], vec![0.0, -0.5, 0.75]);
+            let frames = SCRATCH_FRAMES * 2 + 7;
+            let mut data = vec![f32::NAN; frames * channels + channels - 1];
+            let mut scratch = vec![0.0; if channels == 2 { 0 } else { 2 * SCRATCH_FRAMES }];
+            fill_device(&mut source, &mut data, channels, &mut scratch);
+            for (i, frame) in data.chunks_exact(channels).enumerate() {
+                let (l, r) = [(0.5, 0.0), (1.0, -0.5), (-1.0, 0.75)][i % 3];
+                if channels == 1 {
+                    assert_eq!(frame[0], (l + r) * 0.5);
+                } else {
+                    assert_eq!(&frame[..2], &[l, r]);
+                    assert!(frame[2..].iter().all(|&x| x == 0.0));
+                }
+            }
+            assert!(data[frames * channels..].iter().all(|&x| x == 0.0));
+        }
+    }
 }

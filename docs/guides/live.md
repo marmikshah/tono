@@ -76,6 +76,39 @@ unsupported graphs use a pre-rendered buffer. To require native streaming,
 compile with `CompileOptions { target: CompileTarget::Runtime, ..Default::default() }`
 (`CompileTarget` is in `tono_core::song`) or Python `song.compile(target="runtime")`.
 
+## Monitor the audio ring
+
+In Rust, `Engine::split` or `runtime::spsc` lets a worker render ahead while
+the device callback only copies stereo frames. The worker owns the source,
+so it also handles cleanup when voices finish. Prepare voices and schedule
+commands there. Fill the ring before starting the device.
+
+```rust
+use tono_core::runtime::{AudioSource, Engine};
+
+fn main() {
+    let (mut pump, mut audio) = Engine::new(48_000).split(2_048);
+    // On the worker, start voices and queue the first 512 stereo frames.
+    assert_eq!(pump.pump(512), 512);
+
+    // In the device callback, fill 256 frames of interleaved stereo.
+    let mut block = [0.0; 2 * 256];
+    audio.fill(&mut block);
+
+    // Back on the worker, check the queue and refill the consumed frames.
+    assert_eq!(pump.buffered_frames(), 256);
+    assert_eq!(pump.underrun_frames(), 0);
+    pump.pump(256);
+}
+```
+
+Divide `buffered_frames()` by the sample rate to estimate the queue's
+contribution to latency. At 48 kHz, 480 frames add 10 ms. If
+`underrun_frames()` increases, pump more frequently or keep more frames
+queued. The counter measures missing frames that the renderer filled with
+silence. Silent music, device dropouts and speaker lock contention are
+outside this count.
+
 ## Vary an effect without shipping WAVs
 
 One patch exposes a pitch parameter. Render it twice: each result contains

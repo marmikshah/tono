@@ -353,11 +353,11 @@
       executes commands during <code>fill</code>, in submission order for timestamp ties.
       Gain changes ramp and swaps crossfade; invalid replacements leave the current source
       running. Stingers and replacements are prepared when scheduling. The queue holds 4096
-      commands and rejects/counts overflow. Normal blocks use pre-sized scratch; larger
-      blocks can grow it once. <code>tests/rt_alloc.rs</code> checks steady-state fills after
-      warm-up. Python live output pumps samples on a control thread and drains the sample
-      ring through Speaker; the wrapper uses a nonblocking source lock and grows scratch
-      on first use. Recorded commands replay deterministically.</p>
+      commands and counts rejected submissions. Oversized callbacks reuse preallocated
+      scratch in chunks. <code>tests/rt_alloc.rs</code> checks the first fill, swaps and routing
+      changes. Python live output pumps stereo frames on a control thread and drains the
+      ring through Speaker. The pump tracks queued frames and the frames replaced with
+      silence on underrun. Recorded commands replay deterministically.</p>
       <div class="in-code"><b>in the code:</b> runtime/transport.rs (the clock) · runtime/performance.rs (the queue, swaps, metrics) · tests/rt_alloc.rs (the zero-allocation gate)</div>
     </li>
   </ol>

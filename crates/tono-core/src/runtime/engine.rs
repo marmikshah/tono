@@ -451,15 +451,18 @@ impl Engine {
 
 impl AudioSource for Engine {
     fn fill(&mut self, out: &mut [f32]) -> usize {
+        let out = super::whole_frames(out);
+        for block in out.chunks_mut(SCRATCH_FRAMES * 2) {
+            self.mix_block(block);
+        }
+        out.len() / 2
+    }
+}
+
+impl Engine {
+    fn mix_block(&mut self, out: &mut [f32]) {
         let frames = out.len() / 2;
         out.fill(0.0);
-        if frames == 0 {
-            return 0;
-        }
-        if self.buf_a.len() < out.len() {
-            self.buf_a.resize(out.len(), 0.0);
-            self.buf_b.resize(out.len(), 0.0);
-        }
         let (a, b) = (&mut self.buf_a[..out.len()], &mut self.buf_b[..out.len()]);
 
         for inst in self.instances.iter_mut() {
@@ -495,11 +498,8 @@ impl AudioSource for Engine {
             let outgoing_sounding = i.fading_in.as_ref().is_some_and(|(p, _)| p.playing);
             (i.player.playing || outgoing_sounding) && !(i.stopping && i.gain.at_target())
         });
-        frames
     }
-}
 
-impl Engine {
     /// Split into a [`Controller`] (control thread) and a [`Renderer`] (audio
     /// thread) joined by a wait-free ring `ring_frames` deep. Pump the controller
     /// off the audio thread; the renderer drains it in the callback.

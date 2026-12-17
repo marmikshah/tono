@@ -41,7 +41,8 @@ impl BusId {
 enum BusKind {
     Master,
     Input,
-    Fx,
+    /// Index of the return accumulator allocated when this bus was added.
+    Fx(usize),
 }
 
 /// Why a [`Mixer`] bus operation failed.
@@ -77,7 +78,7 @@ struct Bus {
     /// A stereo insert chain (identical coefficients, independent L/R state,
     /// the document mixer's reverb spread).
     inserts: Option<(EffectChain, EffectChain)>,
-    /// Post-fader sends into FX buses, as `(target bus index, level)`.
+    /// Post-fader sends as `(return accumulator index, level)`.
     sends: Vec<(usize, f32)>,
 }
 
@@ -114,25 +115,19 @@ pub struct Mixer {
     buses: Vec<Bus>,
     next_id: u64,
     sample_rate: u32,
-    // Reused planar scratch (grown lazily, never shrunk).
+    // Fixed scratch shared across all sources and input buses.
     scratch: Vec<f32>,
     master_l: Vec<f32>,
     master_r: Vec<f32>,
     bus_l: Vec<f32>,
     bus_r: Vec<f32>,
-    /// Per-bus FX input accumulators (indexed by bus index; only FX slots used).
+    /// One planar accumulator per FX return.
     fx_in: Vec<(Vec<f32>, Vec<f32>)>,
 }
 
 impl Mixer {
-    /// An empty mixer that renders at `sample_rate`, so buses can carry live
-    /// effect chains (every other runtime constructor — `Engine::new`,
-    /// `AdaptiveMusic::new`, `Instrument::new` — takes the rate up front too).
+    /// An empty mixer whose bus effects run at `sample_rate`.
     pub fn new(sample_rate: u32) -> Self {
-        Mixer::build(sample_rate)
-    }
-
-    fn build(sample_rate: u32) -> Self {
         let master = Bus {
             name: "master".into(),
             kind: BusKind::Master,
@@ -146,8 +141,6 @@ impl Mixer {
             buses: vec![master],
             next_id: 1,
             sample_rate,
-            // Pre-sized so common host blocks never allocate in `fill` (the
-            // grow() calls stay as the fallback for bigger ones).
             scratch: vec![0.0; SCRATCH_FRAMES * 2],
             master_l: vec![0.0; SCRATCH_FRAMES],
             master_r: vec![0.0; SCRATCH_FRAMES],
@@ -182,15 +175,18 @@ impl Mixer {
         self.push_bus(name.into(), BusKind::Input, None)
     }
 
-    /// Create an FX/return bus with an insert chain fed only by sends. Returns
-    /// [`MixerError`] if the effects aren't streamable or the mixer has no rate.
+    /// Create an FX return for sends and sources routed directly to the bus.
+    /// Returns [`MixerError`] if the effects cannot stream.
     pub fn fx_bus(
         &mut self,
         name: impl Into<String>,
         effects: Vec<Node>,
     ) -> Result<BusId, MixerError> {
         let inserts = self.build_chain(&effects)?;
-        Ok(self.push_bus(name.into(), BusKind::Fx, inserts))
+        let slot = self.fx_in.len();
+        self.fx_in
+            .push((vec![0.0; SCRATCH_FRAMES], vec![0.0; SCRATCH_FRAMES]));
+        Ok(self.push_bus(name.into(), BusKind::Fx(slot), inserts))
     }
 
     fn push_bus(
@@ -251,15 +247,18 @@ impl Mixer {
         let (Some(from), Some(to_fx)) = (self.bus_index(from), self.bus_index(to_fx)) else {
             return;
         };
-        if self.buses[from].kind != BusKind::Input || self.buses[to_fx].kind != BusKind::Fx {
+        let BusKind::Fx(slot) = self.buses[to_fx].kind else {
+            return;
+        };
+        if self.buses[from].kind != BusKind::Input {
             return;
         }
         let level = level.max(0.0);
         let bus = &mut self.buses[from];
-        if let Some(s) = bus.sends.iter_mut().find(|s| s.0 == to_fx) {
+        if let Some(s) = bus.sends.iter_mut().find(|s| s.0 == slot) {
             s.1 = level;
         } else {
-            bus.sends.push((to_fx, level));
+            bus.sends.push((slot, level));
         }
     }
 
@@ -312,151 +311,94 @@ impl Mixer {
     pub fn contains(&self, id: SourceId) -> bool {
         self.sources.iter().any(|s| s.id == id)
     }
+
+    /// Mix one scratch-sized span. Preserve declaration order within each
+    /// summing point, including sends before wet-only sources on a return.
+    fn mix_block(&mut self, out: &mut [f32]) {
+        let frames = out.len() / 2;
+        let scr = &mut self.scratch[..out.len()];
+        let mut add_sources = |index: usize, left: &mut [f32], right: &mut [f32]| {
+            for s in self.sources.iter_mut().filter(|s| s.bus == index) {
+                s.source.fill(scr);
+                for f in 0..frames {
+                    left[f] += scr[2 * f] * s.gain;
+                    right[f] += scr[2 * f + 1] * s.gain;
+                }
+            }
+        };
+        let master_l = &mut self.master_l[..frames];
+        let master_r = &mut self.master_r[..frames];
+        master_l.fill(0.0);
+        master_r.fill(0.0);
+        add_sources(0, master_l, master_r);
+        for (l, r) in &mut self.fx_in {
+            l[..frames].fill(0.0);
+            r[..frames].fill(0.0);
+        }
+
+        let bus_l = &mut self.bus_l[..frames];
+        let bus_r = &mut self.bus_r[..frames];
+        for (i, bus) in self.buses.iter_mut().enumerate() {
+            if bus.kind != BusKind::Input {
+                continue;
+            }
+            bus_l.fill(0.0);
+            bus_r.fill(0.0);
+            add_sources(i, bus_l, bus_r);
+            bus.process(bus_l, bus_r);
+            for f in 0..frames {
+                master_l[f] += bus_l[f] * bus.gain;
+                master_r[f] += bus_r[f] * bus.gain;
+            }
+            for &(slot, level) in &bus.sends {
+                let gain = bus.gain * level;
+                let (l, r) = &mut self.fx_in[slot];
+                for f in 0..frames {
+                    l[f] += bus_l[f] * gain;
+                    r[f] += bus_r[f] * gain;
+                }
+            }
+        }
+
+        for (i, bus) in self.buses.iter_mut().enumerate() {
+            let BusKind::Fx(slot) = bus.kind else {
+                continue;
+            };
+            let (l, r) = &mut self.fx_in[slot];
+            let (l, r) = (&mut l[..frames], &mut r[..frames]);
+            add_sources(i, l, r);
+            bus.process(l, r);
+            for f in 0..frames {
+                master_l[f] += l[f] * bus.gain;
+                master_r[f] += r[f] * bus.gain;
+            }
+        }
+
+        let master = &mut self.buses[0];
+        master.process(master_l, master_r);
+        for f in 0..frames {
+            out[2 * f] = master_l[f] * master.gain;
+            out[2 * f + 1] = master_r[f] * master.gain;
+        }
+    }
 }
 
-/// Grow `v` to at least `n` samples (never shrinks).
-fn grow(v: &mut Vec<f32>, n: usize) {
-    if v.len() < n {
-        v.resize(n, 0.0);
+impl Bus {
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        if let Some((l, r)) = &mut self.inserts {
+            l.process(left);
+            r.process(right);
+        }
     }
 }
 
 impl AudioSource for Mixer {
     fn fill(&mut self, out: &mut [f32]) -> usize {
-        let frames = out.len() / 2;
-
-        // Take the reusable planar buffers out so we can also borrow
-        // self.sources / self.buses mutably during routing.
-        let mut scratch = std::mem::take(&mut self.scratch);
-        let mut master_l = std::mem::take(&mut self.master_l);
-        let mut master_r = std::mem::take(&mut self.master_r);
-        let mut bus_l = std::mem::take(&mut self.bus_l);
-        let mut bus_r = std::mem::take(&mut self.bus_r);
-        let mut fx_in = std::mem::take(&mut self.fx_in);
-
-        grow(&mut scratch, frames * 2);
-        grow(&mut master_l, frames);
-        grow(&mut master_r, frames);
-        grow(&mut bus_l, frames);
-        grow(&mut bus_r, frames);
-        if fx_in.len() < self.buses.len() {
-            fx_in.resize_with(self.buses.len(), || (Vec::new(), Vec::new()));
+        let out = super::whole_frames(out);
+        for block in out.chunks_mut(SCRATCH_FRAMES * 2) {
+            self.mix_block(block);
         }
-        for (l, r) in fx_in.iter_mut() {
-            grow(l, frames);
-            grow(r, frames);
-        }
-
-        master_l[..frames].fill(0.0);
-        master_r[..frames].fill(0.0);
-        for (l, r) in fx_in.iter_mut() {
-            l[..frames].fill(0.0);
-            r[..frames].fill(0.0);
-        }
-
-        let scr = &mut scratch[..frames * 2];
-
-        // 1a. Master-direct sources sum straight into the master accumulator.
-        for s in self.sources.iter_mut().filter(|s| s.bus == 0) {
-            s.source.fill(scr);
-            for f in 0..frames {
-                master_l[f] += scr[f * 2] * s.gain;
-                master_r[f] += scr[f * 2 + 1] * s.gain;
-            }
-        }
-
-        // 1b. Input buses: sum sources → inserts → dry to master + post-fader sends.
-        for bi in 1..self.buses.len() {
-            if self.buses[bi].kind != BusKind::Input {
-                continue;
-            }
-            bus_l[..frames].fill(0.0);
-            bus_r[..frames].fill(0.0);
-            for s in self.sources.iter_mut().filter(|s| s.bus == bi) {
-                s.source.fill(scr);
-                for f in 0..frames {
-                    bus_l[f] += scr[f * 2] * s.gain;
-                    bus_r[f] += scr[f * 2 + 1] * s.gain;
-                }
-            }
-            if let Some((cl, cr)) = &mut self.buses[bi].inserts {
-                cl.process(&mut bus_l[..frames]);
-                cr.process(&mut bus_r[..frames]);
-            }
-            let fader = self.buses[bi].gain;
-            let dry = fader;
-            for f in 0..frames {
-                master_l[f] += bus_l[f] * dry;
-                master_r[f] += bus_r[f] * dry;
-            }
-            for &(target, level) in &self.buses[bi].sends {
-                if target < fx_in.len() {
-                    let g = fader * level;
-                    let (fl, fr) = &mut fx_in[target];
-                    for f in 0..frames {
-                        fl[f] += bus_l[f] * g;
-                        fr[f] += bus_r[f] * g;
-                    }
-                }
-            }
-        }
-
-        // 1c. Sources routed directly onto an FX bus are wet-only: sum them into
-        // that bus's accumulator so its inserts process them like any send.
-        // Without this a source added with `add_to(fx_bus, ..)` is never mixed and
-        // its play head never advances.
-        #[allow(clippy::needless_range_loop)]
-        for bi in 1..self.buses.len() {
-            if self.buses[bi].kind != BusKind::Fx {
-                continue;
-            }
-            let (fl, fr) = &mut fx_in[bi];
-            for s in self.sources.iter_mut().filter(|s| s.bus == bi) {
-                s.source.fill(scr);
-                for f in 0..frames {
-                    fl[f] += scr[f * 2] * s.gain;
-                    fr[f] += scr[f * 2 + 1] * s.gain;
-                }
-            }
-        }
-
-        // 2. FX buses: run inserts on the accumulated sends, return to master.
-        // `bi` indexes both self.buses and fx_in, so a range loop is clearest.
-        #[allow(clippy::needless_range_loop)]
-        for bi in 1..self.buses.len() {
-            if self.buses[bi].kind != BusKind::Fx {
-                continue;
-            }
-            let (fl, fr) = &mut fx_in[bi];
-            if let Some((cl, cr)) = &mut self.buses[bi].inserts {
-                cl.process(&mut fl[..frames]);
-                cr.process(&mut fr[..frames]);
-            }
-            let ret = self.buses[bi].gain;
-            for f in 0..frames {
-                master_l[f] += fl[f] * ret;
-                master_r[f] += fr[f] * ret;
-            }
-        }
-
-        // 3. Master insert chain, then the master fader, then interleave out.
-        if let Some((cl, cr)) = &mut self.buses[0].inserts {
-            cl.process(&mut master_l[..frames]);
-            cr.process(&mut master_r[..frames]);
-        }
-        let master_gain = self.buses[0].gain;
-        for f in 0..frames {
-            out[f * 2] = master_l[f] * master_gain;
-            out[f * 2 + 1] = master_r[f] * master_gain;
-        }
-
-        self.scratch = scratch;
-        self.master_l = master_l;
-        self.master_r = master_r;
-        self.bus_l = bus_l;
-        self.bus_r = bus_r;
-        self.fx_in = fx_in;
-        frames
+        out.len() / 2
     }
 
     /// Rewind every source so a transport restart replays the mix from the top.
