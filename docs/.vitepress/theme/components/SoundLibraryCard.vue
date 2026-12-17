@@ -4,6 +4,7 @@ import type { AudioPlayer } from "../composables/useAudio";
 import { sampleId } from "../data/catalog";
 import type { LibrarySound } from "../data/library";
 import Icon from "./Icon.vue";
+import SceneCover from "./SceneCover.vue";
 import Waveform from "./Waveform.vue";
 
 const props = withDefaults(defineProps<{
@@ -16,6 +17,11 @@ const props = withDefaults(defineProps<{
     inlineDetails?: boolean;
 }>(), { selected: false, inlineDetails: false });
 const emit = defineEmits<{ select: []; audition: [] }>();
+const cover = computed(() => {
+    const featured = ["neon-sprint", "sunlit-garden", "lantern-trail", "starfall-hollow"];
+    const i = featured.indexOf(props.sound.id);
+    return i < 0 ? 4 + [...props.sound.id].reduce((hash, ch) => hash + ch.charCodeAt(0), 0) : i;
+});
 const sample = computed(() => props.sound.variants[props.variant] || props.sound.variants[0]);
 const id = computed(() => sampleId(sample.value));
 const active = computed(() => props.player.state.activeId === id.value);
@@ -38,14 +44,16 @@ function selectFromRow(event: MouseEvent) {
 
 <template>
     <article class="library-sound-card" :class="{ 'is-playing': playing, 'is-rendering': loading, 'is-compact': compact, 'is-music': sound.bpm, 'is-selected': selected }" :aria-labelledby="`library-${sound.id}-title`" @click="selectFromRow">
-        <button class="library-play" type="button" :aria-busy="loading" :title="`${playing ? 'Pause' : 'Play'} ${sound.title}`" :aria-label="`${loading ? 'Cancel rendering' : playing ? 'Pause' : 'Play'} ${sound.title}, ${label}`" @click.stop="auditionSound"><span v-if="loading" class="library-spinner" aria-hidden="true" /><Icon v-else :name="playing ? 'pause' : 'play'" :size="17" /></button>
+        <button class="library-play" type="button" :aria-busy="loading" :title="`${playing ? 'Pause' : 'Play'} ${sound.title}`" :aria-label="`${loading ? 'Cancel rendering' : playing ? 'Pause' : 'Play'} ${sound.title}, ${label}`" @click.stop="auditionSound">
+            <SceneCover v-if="sound.bpm" :index="cover" />
+            <span v-if="loading" class="library-spinner" aria-hidden="true" /><Icon v-else :name="playing ? 'pause' : 'play'" :size="17" /></button>
         <h3 class="library-card-identity">
             <button :id="`library-${sound.id}-select`" class="library-select" type="button" :aria-label="`Details for ${sound.title}`" :aria-pressed="selected" :aria-expanded="inlineDetails ? selected : undefined" :aria-controls="`sound-inspector-${sound.id}`" @click.stop="emit('select')">
                 <span :id="`library-${sound.id}-title`" class="library-card-name"><span>{{ sound.title }}</span><Icon v-if="saved" name="star-filled" :size="12" class="library-saved-mark" /><Icon v-if="inlineDetails" name="chevron" :size="14" class="library-disclosure-chevron" /></span>
                 <span class="library-card-meta"><span v-if="sound.bpm" class="library-score-meta">{{ sound.bpm }} BPM · {{ sound.key }}</span><template v-else><span>{{ category }}</span><span class="library-meta-separator">·</span><span>{{ label }}</span><span v-if="sound.looping" class="library-loop">Loop</span></template></span>
             </button>
         </h3>
-        <div class="library-card-wave" aria-hidden="true"><Waveform continuous :values="sample.waveform" :progress="active ? player.state.progress : 0" /></div>
+        <div class="library-card-wave" aria-hidden="true"><Waveform :values="sample.waveform" :progress="active ? player.state.progress : 0" /></div>
         <span class="library-card-duration">{{ duration }}</span>
         <button class="library-wav" type="button" :disabled="Boolean(player.state.downloadId)" :aria-busy="downloading" title="Download WAV" :aria-label="`Download ${sound.title}, ${label}, as WAV`" @click.stop="player.downloadSample(sample)"><span v-if="downloading" class="library-spinner" aria-hidden="true" /><Icon v-else name="download" :size="17" /></button>
     </article>
@@ -69,19 +77,24 @@ function selectFromRow(event: MouseEvent) {
 .library-loop { color: var(--muted-strong); }
 .library-card-wave { grid-area: wave; min-width: 0; padding: 24px 8px; border-radius: 5px; color: var(--muted); background: var(--paper); }
 .library-card-wave :deep(.waveform) { width: 100%; height: 80px; }
-.library-card-wave :deep(.wave-shape) { fill: var(--muted); opacity: .65; }
-.library-card-wave :deep(.wave-played) { fill: var(--accent); opacity: 1; }
 .library-card-wave :deep(.wave-baseline) { stroke: var(--line); }
 .library-card-duration { grid-area: duration; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .library-play, .library-wav { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 5px; color: var(--muted-strong); background: transparent; }
-.library-play { grid-area: play; }
+.library-play { grid-area: play; position: relative; border-radius: 50%; background: var(--surface-raised); color: var(--accent-ink); }
+.is-music .library-play { border-radius: 9px; color: white; overflow: hidden; }
+.library-play .scene { position: absolute; inset: 0; opacity: .58; }
+.library-play :deep(svg) { position: relative; }
+.is-playing .scene { opacity: .2; }
+.is-selected .library-card-wave { color: var(--accent-ink); }
+.library-sound-card:not(.is-compact) .library-card-wave { color: var(--accent-ink); }
+.library-card-wave :deep(rect.wave-played) { fill: var(--accent); }
 .library-wav { grid-area: download; }
 .library-play:hover, .library-wav:hover { color: var(--ink); background: var(--surface-hover); }
 .is-playing .library-play, .is-rendering .library-play { color: var(--on-accent); background: var(--accent); }
 .library-wav:disabled { opacity: .55; cursor: wait; }
-.is-compact { grid-template-columns: var(--library-columns); grid-template-areas: var(--library-areas); gap: var(--library-gap); height: 56px; padding: 5px 8px; border: 0; border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent); border-radius: 0; background: transparent; }
+.is-compact { grid-template-columns: var(--library-columns); grid-template-areas: var(--library-areas); gap: var(--library-gap); height: 70px; padding: 8px; border: 0; border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent); border-radius: 0; background: transparent; }
 .is-compact:hover { background: var(--surface-hover); }
-.is-compact.is-selected { background: var(--surface-raised); }
+.is-compact.is-selected { background: var(--accent-soft); border-color: transparent; }
 .is-compact.is-selected::before { position: absolute; inset: 0 auto 0 0; width: 2px; background: var(--accent); content: ''; }
 .is-compact .library-card-wave { padding: 0; background: transparent; }
 .is-compact .library-card-wave :deep(.waveform) { height: 30px; }

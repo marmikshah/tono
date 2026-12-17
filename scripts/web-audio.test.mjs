@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { encodeWav } from '../docs/.vitepress/theme/audio/wav.ts';
+import { matchedGain, measure, binHz } from "../docs/.vitepress/theme/audio/measure.ts";
 
 test('WAV contains actual stereo PCM, the source rate, and bounded signed samples', () => {
   const result = encodeWav({
@@ -46,3 +47,27 @@ test('invalid PCM cannot produce a silently corrupt download', () => {
   assert.throws(() => encodeWav({ ...base, left: new Float32Array([NaN]) }));
   assert.throws(() => encodeWav({ ...base, left: new Float32Array([Infinity]) }));
 });
+
+test("A/B comparison preserves opposite phases and locates a known spectral peak", () => {
+  const sampleRate = 48_000
+  const left = Float32Array.from({ length: 8192 }, (_, i) => Math.sin(2 * Math.PI * 1500 * i / sampleRate))
+  const right = left.map(x => -x)
+  const levels = measure({ left, right, sampleRate })
+  const bin = levels.spectrum.indexOf(Math.max(...levels.spectrum))
+  assert.equal(binHz(bin, sampleRate), 1500)
+  assert(Math.abs(levels.spectrum[bin] - 1) < 1e-6)
+  assert(Math.abs(levels.rms - Math.SQRT1_2) < 1e-6)
+  assert.equal(levels.peak, 1)
+  assert.equal(Math.max(...levels.envelope), 1)
+})
+
+test("RMS matching never amplifies, handles silence and supports short clips", () => {
+  assert.equal(matchedGain(0.5, 0.25), 0.5)
+  assert.equal(matchedGain(0.25, 0.5), 1)
+  assert.equal(matchedGain(0, 0.5), 1)
+  assert.equal(matchedGain(0.5, 0), 1)
+  const left = Float32Array.of(0)
+  const levels = measure({ left, right: left, sampleRate: 8000 })
+  assert.equal(levels.rms, 0)
+  assert(levels.spectrum.every(v => v === 0))
+})

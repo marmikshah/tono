@@ -33,8 +33,8 @@ byte-identical samples across supported targets.
 
 ## Try it in your browser
 
-[Open Sound Studio](https://marmikshah.github.io/tono/create) on desktop, choose
-**Small beat**, and press **Play**. Add **FM keys**, change a note, then download
+[Open Sound Studio](https://marmikshah.github.io/tono/create) and press **Play** on
+**Small beat**. On a phone, tap **Open sequencer** first. Add **FM keys**, change a note, then download
 the loop as a WAV. The editor runs the Rust engine locally through WebAssembly.
 
 [![Sound Studio with kick, snare, hi-hat, bass, and FM keys arranged over four beats](.github/assets/studio.png)](https://marmikshah.github.io/tono/create)
@@ -45,6 +45,8 @@ a [soft wind loop](https://marmikshah.github.io/tono/sounds?q=soft%20wind), or
 The library includes **64 sound effects** with six variations each and **12 music
 themes** with three arrangements each. Download the editable source or the audio,
 or [hear complete pieces](https://marmikshah.github.io/tono/showcase).
+[Compare two sounds](https://marmikshah.github.io/tono/compare) with matched
+RMS levels and inspect their waveforms and spectra.
 
 ## Make your first sound
 

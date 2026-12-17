@@ -4,6 +4,7 @@ import { withBase } from "vitepress";
 import { useAudioPlayer } from "../composables/useAudio";
 import { musicUrl, scoreUrl, tracks } from "../data/catalog";
 import LibraryPlayerBar from "../components/library/LibraryPlayerBar.vue";
+import SceneCover from "../components/SceneCover.vue";
 import Icon from "../components/Icon.vue";
 const player = useAudioPlayer();
 const categories = ["Everything", "Game music", "Full pieces", "Sound studies"];
@@ -25,7 +26,7 @@ function download() {
 </script>
 <template>
     <main id="main-content" class="site-container listening-room" tabindex="-1">
-        <div class="showcase-heading"><div><h1>Composition examples</h1><p>Listen to finished compositions. Explore their source or download the audio.</p></div><a :href="withBase('/bgm')">Find a music loop <Icon name="arrow" :size="16" /></a></div>
+        <div class="showcase-heading"><div><h1>Listening room</h1><p>Hear complete pieces and explore the scores behind them.</p></div><a :href="withBase('/bgm')">Find a music loop <Icon name="arrow" :size="16" /></a></div>
         <section class="showcase-collection" aria-labelledby="all-compositions">
             <div class="showcase-section-heading"><h2 id="all-compositions" class="sr-only">Compositions</h2><span role="status">{{ filtered.length }} {{ filtered.length === 1 ? 'composition' : 'compositions' }}</span></div>
             <div class="showcase-browser-toolbar">
@@ -36,7 +37,7 @@ function download() {
                 <div class="composition-columns" aria-hidden="true"><span></span><span>Composition</span><span>Style</span><span>Details</span><span>Source</span></div>
                 <article v-for="(track, index) in filtered" :key="track.id" class="composition-row" :class="{ 'is-playing': player.state.activeId === 'music:' + track.id && player.state.playing }">
                     <div class="composition-number"><span>{{ String(index + 1).padStart(2, '0') }}</span><button :aria-label="(player.state.activeId === 'music:' + track.id && player.state.playing ? 'Pause ' : 'Play ') + track.title" @click="player.toggle('music:' + track.id, musicUrl(track))"><Icon :name="player.state.activeId === 'music:' + track.id && player.state.playing ? 'pause' : 'play'" :size="14" /></button></div>
-                    <div class="composition-title"><h3>{{ track.title }}</h3><p>{{ track.mood }}</p></div><span class="composition-style">{{ track.category }}</span><span class="composition-detail">{{ track.detail }}</span><div class="composition-actions"><a :href="scoreUrl(track)" :target="track.source ? '_blank' : undefined" :rel="track.source ? 'noopener noreferrer' : undefined" :aria-label="track.source ? 'View ' + track.title + ' source code' : 'Learn to compose songs like ' + track.title"><Icon :name="track.source ? 'code' : 'book'" :size="17" /><span>{{ track.source ? 'Source' : 'Learn' }}</span></a><a :href="musicUrl(track)" :download="track.id + '.mp4'" :aria-label="'Download ' + track.title + ' audio'"><Icon name="download" :size="17" /></a></div>
+                    <div class="composition-title"><SceneCover :index="tracks.indexOf(track) + 12" /><div><h3>{{ track.title }}</h3><p>{{ track.mood }}</p></div></div><span class="composition-style">{{ track.category }}</span><span class="composition-detail">{{ track.detail }}</span><div class="composition-actions"><a :href="scoreUrl(track)" :target="track.source ? '_blank' : undefined" :rel="track.source ? 'noopener noreferrer' : undefined" :aria-label="track.source ? 'View ' + track.title + ' source code' : 'Learn to compose songs like ' + track.title"><Icon :name="track.source ? 'code' : 'book'" :size="17" /><span>{{ track.source ? 'Source' : 'Learn' }}</span></a><a :href="musicUrl(track)" :download="track.id + '.mp4'" :aria-label="'Download ' + track.title + ' audio'"><Icon name="download" :size="17" /></a></div>
                 </article>
             </div>
             <div v-else class="showcase-empty"><Icon name="search" :size="28" /><h2>No matching compositions</h2><p>Try a different title, mood or instrument.</p><button class="button button-outline" @click="query = ''; selected = categories[0]">Show all examples</button></div>
@@ -47,9 +48,9 @@ function download() {
     </main>
 </template>
 <style scoped>
-.listening-room { padding-block: 28px 24px; }
+.listening-room { padding-block: 44px 46px; max-width: 1210px; }
 .showcase-heading { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 24px; }
-.showcase-heading h1 { font-size: 28px; font-weight: 600; letter-spacing: -.8px; line-height: 1.25; }
+.showcase-heading h1 { font-size: clamp(32px, 3.6vw, 52px); font-weight: 600; letter-spacing: -.05em; line-height: 1.25; }
 .showcase-heading p { margin-top: 8px; color: var(--muted); font-size: 13px; }
 .showcase-heading > a { display: flex; align-items: center; gap: 8px; min-height: 36px; color: var(--muted-strong); font-size: 12px; white-space: nowrap; }
 .showcase-heading > a:hover { color: var(--accent-ink); }
@@ -67,14 +68,18 @@ function download() {
 .composition-columns, .composition-row { display: grid; grid-template-columns: 40px minmax(180px, 1.3fr) minmax(95px, .6fr) minmax(140px, .8fr) 108px; align-items: center; gap: 16px; padding: 0 12px; }
 .composition-columns { min-height: 32px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 .composition-columns > span:last-child { text-align: right; }
-.composition-row { min-height: 56px; border-bottom: 1px solid var(--line-soft); }
+.composition-row { min-height: 76px; border-bottom: 1px solid var(--line-soft); }
 .composition-row:hover { background: var(--surface); }
 .composition-row.is-playing { background: var(--accent-soft); box-shadow: inset 2px 0 var(--accent); }
 .composition-number { display: flex; align-items: center; gap: 5px; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 10px; }
 .composition-number > span { display: none; }
 .composition-number button { display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; border: 1px solid transparent; border-radius: var(--radius-control); color: var(--muted-strong); background: var(--surface); }
 .composition-number button:hover, .is-playing .composition-number button { color: var(--on-accent); background: var(--accent); }
-.composition-title h3 { font-size: 14px; font-weight: 550; }
+.composition-title { display: flex; align-items: center; gap: 14px; }
+.composition-title .scene { width: 80px; height: 48px; border-radius: 6px; }
+@media(max-width: 940px) { .composition-title .scene { width: 44px; height: 44px; } }
+@media(max-width: 540px) { .composition-title .scene { display: none; } }
+.composition-title h3 { font-size: 15px; font-weight: 550; }
 .composition-title p { margin-top: 2px; color: var(--muted); font-size: 12px; }
 .composition-style, .composition-detail { color: var(--muted); font-size: 12px; }
 .composition-actions { display: flex; align-items: center; justify-content: flex-end; gap: 5px; }
@@ -104,7 +109,11 @@ function download() {
     .composition-number { justify-content: center; }
     .composition-number > span, .composition-style { display: none; }
     .composition-number button { width: 44px; height: 44px; }
-    .composition-title h3 { font-size: 14px; }
+    .composition-title { display: flex; align-items: center; gap: 14px; }
+.composition-title .scene { width: 80px; height: 48px; border-radius: 6px; }
+@media(max-width: 940px) { .composition-title .scene { width: 44px; height: 44px; } }
+@media(max-width: 540px) { .composition-title .scene { display: none; } }
+.composition-title h3 { font-size: 15px; }
     .composition-title p { font-size: 12px; }
     .composition-actions { gap: 0; }
     .composition-actions a { min-width: 44px; min-height: 44px; }

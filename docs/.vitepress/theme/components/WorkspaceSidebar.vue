@@ -11,10 +11,11 @@ const panel = ref<HTMLElement>();
 const path = computed(() => route.path.split(/[?#]/)[0].replace(/\.html$/, "").replace(/\/$/, ""));
 const { desktop } = useStudioViewport();
 const links = computed(() => [
-    { path: "/", label: "Library", icon: "compass", count: "" },
+    { path: "/", label: "Home", icon: "compass", count: "" },
     { path: "/sounds", label: "Sound effects", icon: "wave", count: "384" },
     { path: "/bgm", label: "Background music", icon: "music", count: "36" },
-    { path: "/create", label: desktop.value ? "Sound Studio" : "Sound demo", icon: desktop.value ? "sliders" : "play", count: "" },
+    { path: "/create", label: "Sound Studio", icon: "sliders", count: "" },
+    { path: "/compare", label: "Compare", icon: "wave", count: "" },
     { path: "/showcase", label: "Examples", icon: "headphones", count: "" },
 ]);
 const collections = [

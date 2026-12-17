@@ -17,10 +17,13 @@ export default defineConfig({
       { text: 'Get started', link: '/get-started/basics' },
       { text: 'Guides', link: '/guides/sound-effects' },
       { text: 'Reference', link: '/reference/sounddoc' },
-      { text: 'Sound library', link: '/sounds' },
-      { text: 'Background music', link: '/bgm' },
-      { text: 'Create', link: '/create' },
-      { text: 'Showcase', link: '/showcase' },
+      { text: 'Explore', items: [
+        { text: 'Sound effects', link: '/sounds' },
+        { text: 'Music', link: '/bgm' },
+        { text: 'Sound Studio', link: '/create' },
+        { text: 'Compare sounds', link: '/compare' },
+        { text: 'Listening room', link: '/showcase' },
+      ] },
       {
         text: 'Contribute',
         items: [

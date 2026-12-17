@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { withBase } from "vitepress";
 import { computed } from "vue";
 import type { AudioPlayer } from "../../composables/useAudio";
 import { sampleId, sampleUrl } from "../../data/catalog";
@@ -54,6 +55,7 @@ function closeOnEscape(event: KeyboardEvent) {
             <button class="inspector-wav" type="button" :disabled="Boolean(player.state.downloadId)" :aria-busy="downloading" :aria-label="`Download selected ${sound.title}, ${label}, as WAV`" @click="player.downloadSample(sample)"><span v-if="downloading" class="inspector-spinner" aria-hidden="true" /><Icon v-else name="download" :size="16" />{{ downloading ? 'Preparing…' : 'WAV' }}</button>
         </div>
         <div class="inspector-source">
+            <a class="library-recipe" :href="withBase('/compare?source=' + encodeURIComponent(sample.source))"><Icon name="wave" :size="17" />Compare variations<Icon name="arrow" :size="16" /></a>
             <h4>Editable source</h4>
             <a class="library-recipe" :href="sampleUrl(sample.source)" :download="sample.source.split('/').pop()" :aria-label="`Download the editable recipe for ${sound.title}, ${label}`"><Icon name="code" :size="16" />Download recipe<Icon name="download" :size="14" /></a>
             <a v-if="sample.score" class="library-score" :href="sampleUrl(sample.score)" :download="sample.score.split('/').pop()" :aria-label="`Download the editable song score for ${sound.title}, ${label}`"><Icon name="layers" :size="16" />Download song score<Icon name="download" :size="14" /></a>
